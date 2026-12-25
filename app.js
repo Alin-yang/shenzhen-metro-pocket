@@ -1,0 +1,1183 @@
+/* 口袋地铁 · 深圳 —— 界面与交互层 */
+(function () {
+  'use strict';
+  const D = window.MetroData, P = D.PARAMS;
+  const $ = id => document.getElementById(id);
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  let sim = new MetroSim();
+  window.__metro = { get sim() { return sim; } };
+
+  const AUTO = 'pmetro.save.v1', BACKUP = 'pmetro.save.backup';
+  const LS = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } },
+    del(k) { try { localStorage.removeItem(k); } catch (e) {} },
+  };
+
+  /* ---------------- 工具函数 ---------------- */
+  function fm(v) {
+    v = Math.round(v); const a = Math.abs(v);
+    if (a >= 1e8) return (v / 1e8).toFixed(a >= 1e9 ? 2 : 1).replace(/\.0+$/, '') + ' 亿';
+    if (a >= 1e4) return Math.round(v / 1e4).toLocaleString('en-US') + ' 万';
+    return v.toLocaleString('en-US');
+  }
+  function money(v) { return '¥' + fm(v); }
+  function pc(v) { return Math.round(v * 100) + '%'; }
+  function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+  function lineTag(id) { const L = sim.line(id); return '<span class="line-tag" style="background:' + L.color + '">' + L.name + ' ' + L.nick + '</span>'; }
+  function compass(from, to) {
+    const a = D.STATIONS[from], b = D.STATIONS[to];
+    const deg = Math.atan2(b.lat - a.lat, b.lng - a.lng) * 180 / Math.PI;
+    const names = ['东', '东北', '北', '西北', '西', '西南', '南', '东南'];
+    return names[Math.round(((deg % 360) + 360) % 360 / 45) % 8];
+  }
+  function totalInvest() { let s = sim.today.invest || 0; for (const h of sim.history) s += h.invest || 0; return s; }
+  function totalSubsidy() { let s = sim.today.subsidy || 0; for (const h of sim.history) s += h.subsidy || 0; return s; }
+  let toastTimer = null;
+  function toast(msg, ms) {
+    const el = $('toast'); el.textContent = msg; el.classList.add('show');
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), ms || 1800);
+  }
+
+  /* ---------------- 音效 / 曲目 ---------------- */
+  const AudioBox = {
+    ctx: null, timer: null, step: 0,
+    patterns: [
+      [0, 4, 7, 12, 9, 7, 4, 2, 0, 4, 7, 11, 9, 7, 5, 4],
+      [0, 2, 5, 9, 7, 5, 2, 0, -3, 0, 4, 7, 5, 4, 2, 0],
+      [7, 4, 0, 4, 7, 9, 12, 9, 7, 4, 2, 4, 0, 2, 4, 7],
+      [0, 7, 12, 7, 5, 9, 14, 9, 3, 7, 12, 7, 2, 5, 9, 5],
+      [0, 3, 7, 10, 12, 10, 7, 3, 0, 4, 7, 12, 14, 12, 7, 4],
+      [12, 9, 5, 0, 2, 5, 7, 5, 12, 9, 7, 4, 2, 4, 5, 9],
+    ],
+    ensure() { if (this.ctx) return; const AC = window.AudioContext || window.webkitAudioContext; if (AC) { try { this.ctx = new AC(); } catch (e) {} } },
+    start() { this.ensure(); if (!this.ctx || this.timer) return; try { if (this.ctx.state === 'suspended') this.ctx.resume(); } catch (e) {} this.timer = setInterval(() => this.tick(), 300); },
+    stop() { if (this.timer) { clearInterval(this.timer); this.timer = null; } },
+    tick() {
+      const c = this.ctx; if (!c) return; const tracks = sim.settings.tracks || [];
+      const base = 220;
+      for (let i = 0; i < 6; i++) {
+        if (!tracks[i] || !this.patterns[i] || sim.settings.muted) continue;
+        const n = this.patterns[i][this.step % this.patterns[i].length];
+        const f = base * Math.pow(2, n / 12);
+        try {
+          const o = c.createOscillator(), g = c.createGain();
+          o.type = i % 2 ? 'triangle' : 'sine'; o.frequency.value = f * (i > 2 ? 1 : 0.5);
+          g.gain.value = 0.0001; o.connect(g); g.connect(c.destination);
+          const t = c.currentTime;
+          g.gain.exponentialRampToValueAtTime(0.022, t + 0.04);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + 0.42);
+          o.start(t); o.stop(t + 0.46);
+        } catch (e) {}
+      }
+      this.step++;
+    },
+  };
+  function syncAudio() {
+    if (sim.settings.muted || !(sim.settings.tracks || []).some(Boolean)) AudioBox.stop(); else AudioBox.start();
+  }
+
+  /* ---------------- 状态 ---------------- */
+  const ui = {
+    sheet: null, args: {}, selStation: '罗湖',
+    dispatch: { model: 'a6', consist: 'std', dir: null, hw: 480, service: 'local' },
+    buildGrade: 80, modelTarget: 'dispatch', modelConsist: 'std', changeRouteId: null,
+    autoOpen: false, autoArmed: false,
+    newLine: { lineId: null, fromIdx: 0, toIdx: 1, model: 'a6', consist: 'std', hw: 480, service: 'local' },
+    stationsQuery: '', settingsTracksOpen: false, importText: '', importConfirm: '', reportShown: false, report: null,
+  };
+
+  /* ---------------- 地图绘制 ---------------- */
+  const canvas = $('map'), ctx = canvas.getContext('2d'), stage = $('mapWrap');
+  let W = 0, H = 0, DPR = 1;
+  const ST = {};
+  D.STATIONS_LIST.forEach(s => { ST[s.name] = { x: (s.lng - 114.05) * 102.5, y: -(s.lat - 22.60) * 111.0 }; });
+  const view = { cx: 0, cy: 0, scale: 18, inited: false, shiftY: 0, shiftTarget: 0 };
+  let minScale = 6;
+
+  function resize() {
+    const r = stage.getBoundingClientRect(); DPR = Math.min(2, window.devicePixelRatio || 1);
+    W = Math.max(1, Math.round(r.width)); H = Math.max(1, Math.round(r.height));
+    canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
+    if (!view.inited) { fitView(false, true); view.inited = true; }
+  }
+  function fitView(all, keep, minSpan) {
+    const names = all ? D.STATIONS_LIST.map(s => s.name) : (sim._builtList && sim._builtList.length ? sim._builtList.slice() : ['罗湖', '国贸']);
+    let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+    for (const n of names) { const p = ST[n]; if (!p) continue; minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y); }
+    if (!all) {
+      const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+      const mn = minSpan || 7.5; const spanX = Math.max(maxX - minX, mn), spanY = Math.max(maxY - minY, mn);
+      minX = cx - spanX / 2; maxX = cx + spanX / 2; minY = cy - spanY / 2; maxY = cy + spanY / 2;
+    }
+    const padX = 34, top = 30, bottom = 30;
+    const sc = Math.min((W - padX * 2) / Math.max(1, maxX - minX), (H - top - bottom) / Math.max(1, maxY - minY));
+    view.scale = Math.max(1, sc); view.cx = (minX + maxX) / 2; view.cy = (minY + maxY) / 2;
+    if (!keep) minScale = view.scale * 0.5;
+  }
+  function sxy(wx, wy) { return { x: (wx - view.cx) * view.scale + W / 2, y: (wy - view.cy) * view.scale + H / 2 + view.shiftY }; }
+  function zoomAt(px, py, f) {
+    const wx = view.cx + (px - W / 2) / view.scale, wy = view.cy + (py - H / 2) / view.scale;
+    const ns = clamp(view.scale * f, minScale, 240);
+    view.cx = wx - (px - W / 2) / ns; view.cy = wy - (py - H / 2) / ns; view.scale = ns;
+  }
+  const lineCache = {};
+  function lineGeom(id) { if (lineCache[id]) return lineCache[id]; const L = sim.line(id); lineCache[id] = L.stations.map(n => ST[n]); return lineCache[id]; }
+  function hex2rgb(h) { h = String(h).replace('#', ''); if (h.length === 3) h = h.split('').map(c => c + c).join(''); return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)]; }
+  function darken(h, f) { const c = hex2rgb(h); return 'rgb(' + c.map(v => Math.round(v * (1 - f))).join(',') + ')'; }
+  function rgba(h, a) { const c = hex2rgb(h); return 'rgba(' + c.join(',') + ',' + a + ')'; }
+  function rr(c, x, y, w, h, r) { r = Math.min(r, Math.abs(w) / 2, Math.abs(h) / 2); c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); }
+  function railScale() { return clamp(view.scale / 34, 0.62, 1.15); }
+
+  /* ---- 双轨绘制：两条平行彩轨 + 白色描边（参照口袋高铁） ---- */
+  function drawDoubleRail(a, b, color, width, off, alpha, dash, dashOff, casing) {
+    const dx = b.x - a.x, dy = b.y - a.y; const len = Math.hypot(dx, dy) || 1;
+    ctx.save(); ctx.lineCap = 'round';
+    if (len < 10 && !dash) {
+      if (casing) { ctx.strokeStyle = 'rgba(255,255,255,.94)'; ctx.lineWidth = width * 3.1; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+      ctx.globalAlpha = alpha; ctx.strokeStyle = color; ctx.lineWidth = width * 1.9; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); ctx.restore(); return;
+    }
+    const nx = -dy / len * off, ny = dx / len * off;
+    ctx.globalAlpha = alpha; ctx.strokeStyle = color; ctx.lineWidth = width;
+    if (dash) { ctx.setLineDash(dash); ctx.lineDashOffset = dashOff || 0; } else ctx.setLineDash([]);
+    ctx.beginPath(); ctx.moveTo(a.x + nx, a.y + ny); ctx.lineTo(b.x + nx, b.y + ny); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(a.x - nx, a.y - ny); ctx.lineTo(b.x - nx, b.y - ny); ctx.stroke();
+    ctx.restore();
+  }
+
+  /* ---- 视觉列车层：与逻辑仿真解耦，保证任何倍速下都平滑滑动 ---- */
+  const VIS = {};
+  function visMul() { return ({ 1: 1, 2: 1.45, 4: 2.0, 8: 2.6 })[sim.speed] || 1; }
+  function syncVis(dt) {
+    const active = {};
+    for (const r of sim.routes) {
+      active[r.id] = 1;
+      const a = r.fromIdx, e = r.toIdx;
+      const count = Math.min(48, r.trains.length);
+      const key = r.lineId + '|' + r.fromIdx + '|' + r.toIdx + '|' + r.service + '|' + r.consist + '|' + count + '|' + r.modelId;
+      let b = VIS[r.id];
+      if (!b || b.key !== key) {
+        const a = r.fromIdx, e = r.toIdx; const span = e - a; const arr = [];
+        for (let k = 0; k < count; k++) {
+          const dir = k % 2 === 0 ? 1 : -1;
+          const frac = count <= 1 ? 0.02 : (Math.floor(k / 2) + 0.55) / Math.ceil(count / 2);
+          let p = dir === 1 ? a + frac * span : e - frac * span;
+          p = clamp(p, a + 0.001, e - 0.001);
+          arr.push({ p, dir, state: 'run', timer: 0, parkFrom: null, delay: 0.1 + Math.random() * 0.9 });
+        }
+        b = VIS[r.id] = { key, tr: arr };
+      }
+      if (dt <= 0) continue;
+      const m = visMul();
+      for (const t of b.tr) {
+        if (t.delay > 0) { t.delay -= dt; continue; }
+        if (t.state === 'dwell') { t.timer -= dt; if (t.timer <= 0) { t.parkFrom = Math.round(t.p); t.state = 'run'; } continue; }
+        if (t.state === 'turn') {
+          t.timer -= dt;
+          if (t.timer <= 0) { t.dir = -t.dir; t.state = 'dwell'; t.timer = 0.16 / Math.sqrt(m); }
+          continue;
+        }
+        const target = t.dir === 1 ? Math.min(e, Math.floor(t.p + 1e-6) + 1) : Math.max(a, Math.ceil(t.p - 1e-6) - 1);
+        const segIdx = clamp(Math.min(Math.floor(t.p), Math.floor(target)), a, e - 1);
+        const seg = sim.segs[r.lineId + ':' + segIdx]; const km = seg ? seg.km : 1;
+        const visSec = clamp(0.52 + km * 0.26, 0.68, 1.75) / m;
+        const np = t.p + t.dir * (dt / visSec);
+        if ((t.dir === 1 && np >= target) || (t.dir === -1 && np <= target)) {
+          t.p = target;
+          if ((t.dir === 1 && target >= e) || (t.dir === -1 && target <= a)) { t.state = 'turn'; t.timer = 0.5 / Math.sqrt(m); }
+          else if (r._stopSet && r._stopSet.has(target)) { t.state = 'dwell'; t.timer = 0.3 / Math.sqrt(m); }
+        } else t.p = np;
+      }
+    }
+    for (const id in VIS) { if (!active[id]) delete VIS[id]; }
+  }
+  function drawTrains() {
+    const now = performance.now(); const rs = railScale();
+    for (const rid in VIS) {
+      const r = sim.route(rid); if (!r) continue;
+      const L = sim.line(r.lineId); const b = VIS[rid];
+      const model = sim.model(r.modelId); const cars = r.consist === 'long' && model.longOk ? 8 : model.cars;
+      const zf = clamp(view.scale / 28, 0.9, 1.35);
+      const capLen = (14.5 + (cars - 6) * 3.6) * zf;
+      const capH = 7.4 * clamp(zf, 0.86, 1.16);
+      for (const t of b.tr) {
+        const p = clamp(t.p, r.fromIdx, r.toIdx); const i0 = Math.floor(p), i1 = Math.min(r.toIdx, i0 + 1); const fr = p - i0;
+        const A = ST[L.stations[i0]], B = ST[L.stations[i1]];
+        const q = sxy(A.x + (B.x - A.x) * fr, A.y + (B.y - A.y) * fr);
+        if (q.x < -34 || q.x > W + 34 || q.y < -34 || q.y > H + 34) continue;
+        let dx = B.x - A.x, dy = B.y - A.y; if (!dx && !dy) { dx = 1; dy = 0; }
+        if (t.dir < 0) { dx = -dx; dy = -dy; }
+        const ang = Math.atan2(dy, dx);
+        const atStation = Math.abs(p - Math.round(p)) < 0.003;
+        const maxPark = 6.4 * clamp(view.scale / 24, 0.85, 1.3) + capLen / 2 - 2;
+        const segPx = Math.hypot(B.x - A.x, B.y - A.y) * view.scale || 1;
+        let backPx = 0;
+        if (t.state === 'dwell' || t.state === 'turn') backPx = maxPark;
+        else {
+          if (t.parkFrom != null) {
+            let traveled;
+            if (atStation) traveled = 0;
+            else if (t.dir === 1) traveled = (i0 === t.parkFrom) ? fr * segPx : 1e9;
+            else traveled = (i1 === t.parkFrom) ? (1 - fr) * segPx : 1e9;
+            if (traveled > maxPark) t.parkFrom = null;
+            else backPx = Math.max(backPx, clamp(maxPark - traveled, 0, maxPark));
+          }
+          const nxt = t.dir === 1 ? Math.min(r.toIdx, Math.floor(p + 1e-6) + 1) : Math.max(r.fromIdx, Math.ceil(p - 1e-6) - 1);
+          const isStop = nxt === r.fromIdx || nxt === r.toIdx || (r._stopSet && r._stopSet.has(nxt));
+          if (isStop) { const remaining = Math.abs(nxt - p) * segPx; backPx = Math.max(backPx, clamp(maxPark - remaining, 0, maxPark)); }
+        }
+        const parkX = -backPx;
+        ctx.save(); ctx.translate(q.x, q.y); ctx.rotate(ang); ctx.translate(parkX, 2.3 * rs);
+        // 阴影
+        ctx.fillStyle = 'rgba(45,35,25,.14)'; rr(ctx, -capLen / 2 + 0.8, -capH / 2 + 2.6, capLen, capH, capH / 2); ctx.fill();
+        // 车体
+        rr(ctx, -capLen / 2, -capH / 2, capLen, capH, capH / 2); ctx.fillStyle = '#fffdf6'; ctx.fill();
+        ctx.lineWidth = 1.55; ctx.strokeStyle = darken(L.color, 0.22); ctx.stroke();
+        // 腰带
+        ctx.save(); rr(ctx, -capLen / 2, -capH / 2, capLen, capH, capH / 2); ctx.clip();
+        ctx.globalAlpha = 0.95; ctx.fillStyle = L.color; ctx.fillRect(-capLen / 2, capH / 2 - 2.7, capLen, 2.7); ctx.globalAlpha = 1; ctx.restore();
+        // 车窗
+        const nw = Math.max(3, Math.floor(capLen / 5.2)); const ww = (capLen - 4.6) / nw;
+        for (let k = 0; k < nw; k++) {
+          rr(ctx, -capLen / 2 + 2.5 + k * ww, -capH / 2 + 1.55, ww * 0.62, 2.4, 0.8);
+          ctx.fillStyle = k === nw - 1 ? '#27425c' : '#3f5d79'; ctx.fill();
+        }
+        // 车灯
+        ctx.beginPath(); ctx.arc(capLen / 2 - 2.4, 0.5, 1.05, 0, Math.PI * 2); ctx.fillStyle = '#ffe7a3'; ctx.fill();
+        ctx.restore();
+      }
+    }
+  }
+
+  function draw() {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#faf7ef'); g.addColorStop(1, '#f1ece1');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    // 纸面网格
+    const stepKm = 6;
+    const tl = { x: view.cx - W / 2 / view.scale, y: view.cy - (H / 2 - view.shiftY) / view.scale };
+    const br = { x: view.cx + W / 2 / view.scale, y: view.cy + (H / 2 + view.shiftY) / view.scale };
+    ctx.strokeStyle = 'rgba(160, 150, 130, .12)'; ctx.lineWidth = 1; ctx.beginPath();
+    for (let x = Math.floor(tl.x / stepKm) * stepKm; x <= br.x; x += stepKm) { const p = sxy(x, 0); ctx.moveTo(p.x, 0); ctx.lineTo(p.x, H); }
+    for (let y = Math.floor(tl.y / stepKm) * stepKm; y <= br.y; y += stepKm) { const p = sxy(0, y); ctx.moveTo(0, p.y); ctx.lineTo(W, p.y); }
+    ctx.stroke();
+
+    const now = performance.now(); const rs = railScale();
+    const offscreen = (a, b) => Math.max(a.x, b.x) < -30 || Math.min(a.x, b.x) > W + 30 || Math.max(a.y, b.y) < -30 || Math.min(a.y, b.y) > H + 30;
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+
+    // 1) 规划线：极淡虚线
+    for (const L of D.LINES) {
+      const pts = lineGeom(L.id);
+      for (let i = 0; i < L.segKm.length; i++) {
+        const seg = sim.segs[L.id + ':' + i]; if (seg.built || seg.building) continue;
+        const a = sxy(pts[i].x, pts[i].y), b = sxy(pts[i + 1].x, pts[i + 1].y); if (offscreen(a, b)) continue;
+        ctx.setLineDash([3.5, 6]); ctx.strokeStyle = rgba(L.color, 0.28); ctx.lineWidth = 1.35;
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+
+    // 2) 已建线路：先白描边，再双轨
+    for (const L of D.LINES) {
+      const pts = lineGeom(L.id);
+      for (let i = 0; i < L.segKm.length; i++) {
+        const seg = sim.segs[L.id + ':' + i]; if (!seg.built) continue;
+        const a = sxy(pts[i].x, pts[i].y), b = sxy(pts[i + 1].x, pts[i + 1].y); if (offscreen(a, b)) continue;
+        ctx.strokeStyle = 'rgba(255,255,255,.94)'; ctx.lineWidth = 9.6 * rs;
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      }
+    }
+    for (const L of D.LINES) {
+      const pts = lineGeom(L.id);
+      for (let i = 0; i < L.segKm.length; i++) {
+        const seg = sim.segs[L.id + ':' + i]; if (!seg.built) continue;
+        const a = sxy(pts[i].x, pts[i].y), b = sxy(pts[i + 1].x, pts[i + 1].y); if (offscreen(a, b)) continue;
+        drawDoubleRail(a, b, L.color, 2.95 * rs, 2.3 * rs, 1, null, 0);
+      }
+    }
+
+    // 3) 在建区间：橙色双虚轨 + 已建进度 + 施工头 + 目标站进度环
+    const targets = {};
+    for (const id in sim.segs) {
+      const s = sim.segs[id]; if (!s.building) continue;
+      const L = sim.line(s.line); const pts = lineGeom(s.line); const i = s.i;
+      const a0 = sxy(pts[i].x, pts[i].y), b0 = sxy(pts[i + 1].x, pts[i + 1].y);
+      const aBuilt = sim.stations[s.a].built, bBuilt = sim.stations[s.b].built;
+      const start = (aBuilt || !bBuilt) ? a0 : b0; const end = (aBuilt || !bBuilt) ? b0 : a0;
+      const tgt = (aBuilt || !bBuilt) ? s.b : s.a;
+      const pr = clamp(s.progress || 0, 0, 1);
+      // 白底
+      ctx.setLineDash([]); ctx.strokeStyle = 'rgba(255,255,255,.86)'; ctx.lineWidth = 9.2 * rs;
+      ctx.beginPath(); ctx.moveTo(start.x, start.y); ctx.lineTo(end.x, end.y); ctx.stroke();
+      // 橙色双虚轨（流动）
+      drawDoubleRail(start, end, '#f39a1e', 2.5 * rs, 2.4 * rs, 0.95, [6.5, 5.5], -((now / 36) % 12));
+      // 已建进度
+      if (pr > 0.003) {
+        const mid = { x: start.x + (end.x - start.x) * pr, y: start.y + (end.y - start.y) * pr };
+        ctx.setLineDash([]); ctx.strokeStyle = 'rgba(255,255,255,.92)'; ctx.lineWidth = 9.0 * rs;
+        ctx.beginPath(); ctx.moveTo(start.x, start.y); ctx.lineTo(mid.x, mid.y); ctx.stroke();
+        drawDoubleRail(start, mid, L.color, 2.95 * rs, 2.3 * rs, 1, null, 0);
+        // 施工头：脉冲光环 + 白心橙点
+        const pulse = 0.5 + 0.5 * Math.sin(now / 180);
+        ctx.beginPath(); ctx.arc(mid.x, mid.y, 8.5 + pulse * 4.5, 0, Math.PI * 2); ctx.fillStyle = 'rgba(243,154,30,' + (0.14 + pulse * 0.14) + ')'; ctx.fill();
+        ctx.beginPath(); ctx.arc(mid.x, mid.y, 5.4, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#f39a1e'; ctx.stroke();
+        ctx.beginPath(); ctx.arc(mid.x, mid.y, 2.0, 0, Math.PI * 2); ctx.fillStyle = '#f39a1e'; ctx.fill();
+        // 火花
+        for (let k = 0; k < 3; k++) {
+          const ph = ((now / 480) + k / 3) % 1; const sx = mid.x + Math.cos(k * 2.1 + 0.4) * 13 * ph; const sy = mid.y - 3 - Math.sin(k * 1.3 + 0.6) * 10 * ph;
+          ctx.beginPath(); ctx.arc(sx, sy, 1.7 * (1 - ph), 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,184,60,' + (0.85 * (1 - ph)) + ')'; ctx.fill();
+        }
+      }
+      if (!targets[tgt] || targets[tgt].p < pr) targets[tgt] = { p: pr, line: L };
+    }
+
+    // 4) 未建车站（小灰环）
+    for (const s of D.STATIONS_LIST) {
+      if (sim.stations[s.name].built || targets[s.name]) continue;
+      const p = ST[s.name], q = sxy(p.x, p.y); if (q.x < -12 || q.x > W + 12 || q.y < -12 || q.y > H + 12) continue;
+      ctx.beginPath(); ctx.arc(q.x, q.y, 2.9, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,255,255,.9)'; ctx.fill();
+      ctx.lineWidth = 1.25; ctx.strokeStyle = 'rgba(140,152,166,.72)'; ctx.stroke();
+    }
+
+    // 站内列车（停靠折返）统计
+    const parkedMap = {};
+    for (const t of sim.trains) {
+      if (t.state !== 'TURN' && t.state !== 'IDLE') continue;
+      const r = sim.routeById[t.routeId]; if (!r) continue;
+      const nm = sim.line(r.lineId).stations[t.cur]; parkedMap[nm] = (parkedMap[nm] || 0) + 1;
+    }
+
+    // 5) 已建车站
+    const labelList = [];
+    for (const s of D.STATIONS_LIST) {
+      const st = sim.stations[s.name]; if (!st.built) continue;
+      const p = ST[s.name], q = sxy(p.x, p.y); if (q.x < -24 || q.x > W + 24 || q.y < -24 || q.y > H + 24) continue;
+      const inter = s.lines.length > 1; const hub = s.tier === 'hub';
+      const sel = (ui.sheet === 'dispatch' && ui.args.station === s.name);
+      const zf = clamp(view.scale / 24, 0.85, 1.3);
+      const r = (hub ? 6.0 : inter ? 5.0 : 3.9) * zf;
+      const ratio = st.waiting / Math.max(1, sim.capOf(s.name));
+      const crowded = ratio > 0.72 || (parkedMap[s.name] || 0) > st.platforms;
+      const liveLines = [];
+      for (const lid of s.lines) { const L = sim.line(lid); for (let i = 0; i < L.segKm.length; i++) { if (sim.segs[lid + ':' + i].built) { liveLines.push(lid); break; } } }
+      if (sel) { ctx.beginPath(); ctx.arc(q.x, q.y, r + 11, 0, Math.PI * 2); ctx.fillStyle = 'rgba(47,107,255,.15)'; ctx.fill(); }
+      ctx.beginPath(); ctx.arc(q.x, q.y, r + 3.4, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,255,255,.92)'; ctx.fill();
+      if (crowded) {
+        ctx.beginPath(); ctx.arc(q.x, q.y, r + 6.2, 0, Math.PI * 2); ctx.lineWidth = 2.2; ctx.strokeStyle = '#f08a1c'; ctx.stroke();
+      }
+      ctx.beginPath(); ctx.arc(q.x, q.y, r, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill();
+      ctx.lineWidth = hub ? 2.8 : inter ? 2.3 : 2.0;
+      ctx.strokeStyle = sel ? '#2f6bff' : hub ? darken(sim.line(s.lines[0]).color, 0.3) : '#243346'; ctx.stroke();
+      if (inter) { ctx.beginPath(); ctx.arc(q.x, q.y, r * 0.42, 0, Math.PI * 2); ctx.fillStyle = sim.line(s.lines[0]).color; ctx.fill(); }
+      labelList.push({ s, q, r, inter, hub, sel, liveLines });
+    }
+
+    // 6) 在建目标站：进度环 + 流动虚环 + 百分比
+    ctx.textBaseline = 'middle';
+    for (const name in targets) {
+      if (sim.stations[name].built) continue;
+      const p = ST[name], q = sxy(p.x, p.y); if (q.x < -24 || q.x > W + 24 || q.y < -24 || q.y > H + 24) continue;
+      const pr = clamp(targets[name].p, 0, 1); const zf = clamp(view.scale / 24, 0.85, 1.3);
+      ctx.beginPath(); ctx.arc(q.x, q.y, 4.6 * zf, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = '#8f9dad'; ctx.stroke();
+      const rr0 = 11 * zf + 2;
+      ctx.beginPath(); ctx.arc(q.x, q.y, rr0, 0, Math.PI * 2); ctx.lineWidth = 2.6; ctx.strokeStyle = 'rgba(243,154,30,.22)'; ctx.stroke();
+      ctx.beginPath(); ctx.arc(q.x, q.y, rr0, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pr); ctx.lineWidth = 2.9; ctx.strokeStyle = '#f39a1e'; ctx.lineCap = 'round'; ctx.stroke();
+      ctx.setLineDash([3, 4]); ctx.lineDashOffset = -((now / 95) % 7);
+      ctx.beginPath(); ctx.arc(q.x, q.y, rr0 + 4.2, 0, Math.PI * 2); ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(243,154,30,.72)'; ctx.stroke();
+      ctx.setLineDash([]);
+      const txt = Math.round(pr * 100) + '%';
+      ctx.font = '800 10px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+      const tw = ctx.measureText(txt).width + 10;
+      const bx = q.x - tw / 2, by = q.y + 17;
+      rr(ctx, bx, by, tw, 15, 7.5); ctx.fillStyle = 'rgba(255,255,255,.96)'; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(243,154,30,.7)'; ctx.stroke();
+      ctx.fillStyle = '#c97806'; ctx.textAlign = 'center'; ctx.fillText(txt, q.x, by + 8); ctx.textAlign = 'left';
+      ctx.font = '700 11px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+      ctx.lineWidth = 3.4; ctx.strokeStyle = 'rgba(252,250,244,.94)'; ctx.strokeText(name, q.x + 10, q.y + 2); ctx.fillStyle = '#5c6f84'; ctx.fillText(name, q.x + 10, q.y + 2);
+    }
+
+    // 7) 列车
+    drawTrains();
+
+    // 8) 站名标签 + 线路色点
+    const occupied = [];
+    const showAll = labelList.length <= 30 || view.scale >= 30;
+    labelList.sort((a, b) => (b.sel ? 9 : 0) + (b.hub ? 4 : b.inter ? 2 : 0) + b.s.weight - ((a.sel ? 9 : 0) + (a.hub ? 4 : a.inter ? 2 : 0) + a.s.weight));
+    for (const it of labelList) {
+      if (!showAll && !it.hub && !it.inter && it.s.weight < 1.8 && !it.sel) continue;
+      const fs = it.hub ? 13 : it.inter ? 12 : 11;
+      ctx.font = (it.hub || it.inter ? '800 ' : '600 ') + fs + 'px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+      const text = it.s.name; const tw = ctx.measureText(text).width + 8;
+      const bx = it.q.x + it.r + 5, by = it.q.y - 8;
+      if (bx + tw > W - 4 || by > H - 4) continue;
+      const dots = (it.liveLines.length > 1 || it.hub) ? it.liveLines.length : 0;
+      const box = { x: bx, y: by, w: tw, h: 15 + (dots ? 7 : 0) };
+      if (!it.sel && occupied.some(o => !(box.x + box.w < o.x || box.x > o.x + o.w || box.y + box.h < o.y || box.y > o.y + o.h))) continue;
+      occupied.push(box);
+      ctx.lineWidth = 3.6; ctx.strokeStyle = 'rgba(252,250,244,.95)'; ctx.strokeText(text, bx + 2, by + 8);
+      ctx.fillStyle = it.sel ? '#1c56d8' : '#26384d'; ctx.fillText(text, bx + 2, by + 8);
+      if (dots) {
+        let dx = bx + 4;
+        for (const lid of it.liveLines) {
+          ctx.beginPath(); ctx.arc(dx, by + 19.5, 2.1, 0, Math.PI * 2); ctx.fillStyle = sim.line(lid).color; ctx.fill();
+          ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.stroke(); dx += 6.4;
+        }
+      }
+    }
+    // 建设模式：可开工端点提示
+    if (ui.sheet === 'build') {
+      const seen = {};
+      for (const seg of sim.buildableSegs()) {
+        for (const n of [seg.a, seg.b]) {
+          if (seen[n] || sim.stations[n].built) continue; seen[n] = 1;
+          const p = ST[n], q = sxy(p.x, p.y);
+          const pulse = 0.5 + 0.5 * Math.sin(now / 320 + (n.length % 5));
+          ctx.setLineDash([4, 4]); ctx.lineDashOffset = -(now / 80) % 8;
+          ctx.strokeStyle = 'rgba(238,146,20,' + (0.55 + pulse * 0.4) + ')'; ctx.lineWidth = 1.7;
+          ctx.beginPath(); ctx.arc(q.x, q.y, 10 + pulse * 2.5, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+        }
+      }
+    }
+  }
+
+  /* ---------------- 交互：拖拽 / 缩放 / 点击 ---------------- */
+  const pointers = new Map(); let drag = null, pinch = null, moved = false;
+  canvas.addEventListener('pointerdown', e => {
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 1) { drag = { x: e.clientX, y: e.clientY, cx: view.cx, cy: view.cy }; moved = false; canvas.classList.add('dragging'); }
+    else if (pointers.size === 2) { drag = null; const a = [...pointers.values()]; pinch = { d: Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y) || 1, scale: view.scale, mid: { x: (a[0].x + a[1].x) / 2, y: (a[0].y + a[1].y) / 2 }, cx: view.cx, cy: view.cy }; }
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2 && pinch) {
+      const a = [...pointers.values()]; const d = Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y) || 1;
+      const ns = clamp(pinch.scale * d / pinch.d, minScale, 240);
+      view.scale = ns; view.cx = pinch.cx; view.cy = pinch.cy;
+    } else if (drag) {
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (Math.hypot(dx, dy) > 5) moved = true;
+      view.cx = drag.cx - dx / view.scale; view.cy = drag.cy - dy / view.scale;
+    }
+  });
+  function endPointer(e) {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) pinch = null;
+    if (drag) {
+      const d = Math.hypot(e.clientX - drag.x, e.clientY - drag.y);
+      drag = null; canvas.classList.remove('dragging');
+      if (d < 7 && !moved) {
+        const rect = canvas.getBoundingClientRect(); handleTap(e.clientX - rect.left, e.clientY - rect.top);
+      }
+    }
+  }
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+  canvas.addEventListener('wheel', e => { e.preventDefault(); const r = canvas.getBoundingClientRect(); zoomAt(e.clientX - r.left, e.clientY - r.top, e.deltaY < 0 ? 1.14 : 0.88); }, { passive: false });
+
+  function hitStation(px, py) {
+    let best = null, bd = 20;
+    for (const s of D.STATIONS_LIST) {
+      if (!sim.stations[s.name].built) continue;
+      const p = ST[s.name]; const q = sxy(p.x, p.y); const d = Math.hypot(q.x - px, q.y - py);
+      if (d < bd) { bd = d; best = s.name; }
+    }
+    if (best) return best;
+    bd = 12;
+    for (const s of D.STATIONS_LIST) {
+      const p = ST[s.name]; const q = sxy(p.x, p.y); const d = Math.hypot(q.x - px, q.y - py);
+      if (d < bd) { bd = d; best = s.name; }
+    }
+    return best;
+  }
+  function handleTap(x, y) {
+    const name = hitStation(x, y);
+    if (!name) { if (ui.sheet && ui.sheet !== 'dispatch' && ui.sheet !== 'models') closeSheet(); return; }
+    if (!sim.stations[name].built) { toast(name + ' 尚未通车，先在「建设」铺轨'); return; }
+    openDispatch(name);
+  }
+
+  /* ---------------- 车型 SVG ---------------- */
+  function trainSVG(m, consist, colorOverride) {
+    const long = consist === 'long' && m.longOk; const cars = long ? 8 : m.cars; const col = colorOverride || m.color;
+    const Wd = 170, Ht = 44, x0 = 12, total = 150; const nose = (m.shape === 'fly' || m.shape === 'stream') ? 9 : 6;
+    const carW = (total - nose) / cars; let h = '<svg viewBox="0 0 170 44" xmlns="http://www.w3.org/2000/svg">';
+    // 轨道阴影
+    h += '<rect x="6" y="37" width="158" height="2" rx="1" fill="#d8cfba"/>';
+    // 车头
+    if (m.shape === 'fly') h += '<path d="M' + (x0 - nose) + ' 29 Q' + (x0 - 2) + ' 17 ' + x0 + ' 12 L' + x0 + ' 30 Z" fill="' + col + '"/>';
+    else if (m.shape === 'stream') h += '<path d="M' + (x0 - nose) + ' 28 Q' + (x0 - 3) + ' 20 ' + x0 + ' 12 L' + x0 + ' 30 Z" fill="' + col + '"/>';
+    else h += '<rect x="' + (x0 - nose + 4) + '" y="12" width="' + nose + '" height="18" rx="3" fill="' + col + '"/>';
+    for (let i = 0; i < cars; i++) {
+      const x = x0 + i * carW + 0.6, w = carW - 1.6;
+      h += '<rect x="' + x + '" y="11" width="' + w + '" height="19" rx="4" fill="#fbfcfe" stroke="#cdd8e4" stroke-width="0.9"/>';
+      h += '<rect x="' + x + '" y="23.5" width="' + w + '" height="4.2" fill="' + col + '" opacity="0.92"/>';
+      const nw = Math.max(1, Math.floor(w / 9));
+      for (let k = 0; k < nw; k++) h += '<rect x="' + (x + 2.2 + k * (w - 3) / nw) + '" y="14.2" width="' + Math.max(2, (w - 4) / nw - 1.6) + '" height="5.4" rx="1" fill="#9fc6ea"/>';
+      h += '<rect x="' + (x + w / 2 - 0.5) + '" y="18" width="1" height="11" fill="#dbe3ec"/>';
+      if (m.id === 'air' && i >= cars - 2) h += '<rect x="' + x + '" y="12" width="' + w + '" height="5" rx="2" fill="#631538" opacity="0.85"/>';
+      if (long && i === 0) h += '<circle cx="' + (x + 2.4) + '" cy="20" r="1.2" fill="#fff7c2"/>';
+    }
+    h += '</svg>'; return h;
+  }
+
+  /* ---------------- 抽屉框架 ---------------- */
+  const sheetTitles = { tasks: '任务', build: '建设', routes: '线路管理', stations: '车站管理', stats: '经营统计', settings: '设置', save: '存档与备份', dispatch: '发车', models: '选择车型', newline: '快速开新线', routesettings: '线路设置' };
+  function openSheet(tab, args) {
+    ui.sheet = tab; ui.args = args || {}; ui.autoArmed = false;
+    $('sheet').classList.add('open'); $('sheet').setAttribute('aria-hidden', 'false');
+    $('sheet').classList.toggle('compact', tab === 'build');
+    view.shiftTarget = tab === 'build' ? -H * 0.17 : 0;
+    if (tab === 'build') fitView(false);
+    renderSheet();
+  }
+  function closeSheet() {
+    ui.sheet = null; $('sheet').classList.remove('open'); $('sheet').classList.remove('compact'); $('sheet').setAttribute('aria-hidden', 'true');
+    view.shiftTarget = 0;
+    $('sheetBody').innerHTML = '';
+  }
+  function openDispatch(name) {
+    ui.selStation = name; ui.dispatch.dir = null;
+    openSheet('dispatch', { station: name });
+  }
+  function renderSheet() {
+    if (!ui.sheet) return;
+    let title = sheetTitles[ui.sheet] || '';
+    let body = '';
+    switch (ui.sheet) {
+      case 'tasks': title = '任务 ' + sim.tasks.done.length + '/9'; body = renderTasks(); break;
+      case 'build': title = '建设'; body = renderBuild(); break;
+      case 'routes': title = '线路管理'; body = renderRoutes(); break;
+      case 'stations': title = '车站管理'; body = renderStations(); break;
+      case 'stats': title = '经营统计'; body = renderStats(); break;
+      case 'settings': title = '设置'; body = renderSettings(); break;
+      case 'save': title = '存档与备份'; body = renderSave(); break;
+      case 'dispatch': title = ui.args.station + ' 发车'; body = renderDispatch(); break;
+      case 'models': title = '选择车型'; body = renderModels(); break;
+      case 'newline': title = '快速开新线'; body = renderNewLine(); break;
+      case 'routesettings': title = '线路设置'; body = renderRouteSettings(); break;
+    }
+    $('sheetTitle').textContent = title;
+    const scroll = $('sheetBody').scrollTop;
+    $('sheetBody').innerHTML = body;
+    if (ui.sheet === 'dispatch' || ui.sheet === 'models' || ui.sheet === 'routesettings' || ui.sheet === 'newline') $('sheetBody').scrollTop = 0; else $('sheetBody').scrollTop = scroll;
+  }
+
+  /* ---------------- 各面板 ---------------- */
+  function renderTasks() {
+    let h = '<div class="sheet-sub">完成铺轨任务可获得财政拨款，并解锁新车型</div>';
+    if (!sim.settings.oldPlayer) h += '<div class="card hl"><div class="card-name">新手引导 <span class="pill blue">第 1 天</span></div><div class="meta">① 点地图上的「罗湖」→ 选择车型与方向 → 发车；② 在「建设」铺轨到下一站后，到「线路管理 → 设置」把交路终点延长；③ 每日 06:00 结算并弹出日报。</div></div>';
+    for (const t of D.TASKS) {
+      const done = sim.taskDone(t.id), cur = sim.tasks.current === t.id;
+      h += '<div class="card ' + (cur ? 'hl' : '') + (done ? ' dim' : '') + '">' +
+        '<div class="card-row"><div class="card-name">' + (done ? '<span class="pill on">✓ 已完成</span>' : '<span class="pill ' + (cur ? 'blue' : 'off') + '">' + (cur ? '进行中' : '待完成') + '</span>') + ' ' + t.id + ' ' + esc(t.name) + ' <span class="meta" style="margin:0">' + t.line + '</span></div>' +
+        '<b style="font-size:12px;color:' + (done ? '#128a52' : '#d88600') + '">' + (done ? '已拨 ' : '财政拨款 ') + money(t.reward) + '</b></div>' +
+        '<div class="meta">' + (done ? '已完成' : '下一步：' + esc(t.desc)) + '</div></div>';
+    }
+    if (sim.tasks.current) h += '<button class="btn block big orange" data-act="goto-build">前往建设 · 铺通 ' + esc(sim.task(sim.tasks.current).desc.replace('铺通 ', '')) + '</button>';
+    else h += '<div class="empty">全部任务完成，继续自由经营深圳地铁网吧。</div>';
+    return h;
+  }
+
+  function renderBuild() {
+    const grades = [80, 100, 120, 160];
+    let h = '<div class="sheet-sub">资金 ' + money(sim.cash) + ' · 累计建设投入 ' + money(totalInvest()) + ' · 由已通车车站向相邻车站延伸</div>';
+    h += '<div class="sec">制式（按真实公里计价，含工期）</div><div class="chips">';
+    for (const g of grades) h += '<button class="chip ' + (ui.buildGrade === g ? 'on' : '') + '" data-act="pick-grade" data-id="' + g + '">' + g + ' 级 · ' + P.gradeCostWanPerKm[g] + '万/km</button>';
+    h += '</div><div class="foot-note">80 级适用于 80 km/h 线路；100/120 级仅用于对应快线（13/20/11/14 号线），可提升区间速度。</div>';
+    const list = sim.buildableSegs();
+    h += '<div class="sec">可开工 ' + list.length + ' 段</div>';
+    if (!list.length) h += '<div class="empty">暂无可开工区间：先延伸已通车线路，或等待在建区间完工</div>';
+    for (const s of list.slice(0, 60)) {
+      const L = sim.line(s.line); const g = sim.gradesForLine(s.line).indexOf(ui.buildGrade) >= 0 ? ui.buildGrade : L.vmax;
+      const cost = sim.buildCost(s.id, g); const days = (s.km / P.buildKmPerDay).toFixed(2);
+      const can = sim.cash >= cost; const nb = sim.stations[s.a].built ? s.b : s.a;
+      h += '<div class="card"><div class="seg-card"><div style="flex:1;min-width:0"><div class="seg-name">' + lineTag(s.line) + ' ' + esc(s.a) + '—' + esc(s.b) + ' <span class="pill">' + g + ' 级</span></div>' +
+        '<div class="meta">' + s.km.toFixed(2) + ' km · 工期 ' + days + ' 天 · 新建 ' + esc(nb) + ' 站</div>' +
+        '<div class="meta">开工 <b style="color:#d88600">' + money(cost) + '</b></div></div>' +
+        '<button class="btn small ' + (can ? 'orange' : '') + '" data-act="build-start" data-id="' + s.id + '" ' + (can ? '' : 'disabled') + '>开工</button></div></div>';
+    }
+    const building = [];
+    for (const id in sim.segs) { const s = sim.segs[id]; if (s.building) building.push(s); }
+    if (building.length) {
+      h += '<div class="sec">在建 ' + building.length + ' 段</div>';
+      for (const s of building) {
+        const g = s.grade; const cost = sim.buildCost(s.id, g);
+        h += '<div class="card"><div class="card-row"><div class="card-name">' + lineTag(s.line) + ' ' + esc(s.a) + '—' + esc(s.b) + '</div><span class="pill orange live-pct" data-live-seg="' + s.id + '">' + Math.round((s.progress || 0) * 100) + '%</span></div>' +
+          '<div class="bar orange"><i class="live-fill" data-live-seg="' + s.id + '" style="width:' + Math.round((s.progress || 0) * 100) + '%"></i></div><div class="meta">' + g + ' 级 · ' + s.km.toFixed(2) + ' km · 完工后自动通车</div></div>';
+      }
+    }
+    h += '<div class="foot-note">提示：铺通新站后，记得在线路管理里把交路终点延长到新站，否则新站无法上客。</div>';
+    return h;
+  }
+
+  function autoDetail(plan) {
+    if (!plan.totalDeficit) return '<div class="meta" style="margin-top:8px">各线配车已满足当前客流，无需增开。</div>';
+    let h = '<div style="margin-top:10px;border-top:1px dashed #dbe5f0;padding-top:8px">';
+    for (const it of plan.items) {
+      if (!it.deficit) continue;
+      h += '<div class="kv" style="margin-top:4px"><span>' + esc(it.label) + '</span><b>需 ' + it.need + ' 列 · 现有 ' + it.have + ' · 增开 ' + it.buy + '</b></div>';
+    }
+    const buyTotal = plan.items.reduce((a, x) => a + (x.buy || 0), 0);
+    const cost = plan.items.reduce((a, x) => a + (x.affordCost || 0), 0);
+    h += '<div class="meta" style="margin-top:8px">增开 ' + buyTotal + ' 列 · 约 <b style="color:#d88600">' + money(cost) + '</b> · 增开后余额 ' + money(plan.cashAfter) + (plan.canFully ? '' : '（资金有限，仅配可负担部分）') + '</div>';
+    if (plan.warnings.segments.length) {
+      h += '<div class="meta" style="color:#c9502e">容量：' + plan.warnings.segments.slice(0, 2).map(w => w.a + '—' + w.b + ' ' + Math.round(w.load * 100) + '%（已饱和）').join('；') + '</div>';
+    }
+    if (plan.warnings.platforms.length) {
+      const p = plan.warnings.platforms;
+      h += '<div class="meta" style="color:#c9502e">站台：' + esc(p[0].station) + ' ' + p[0].need + '/' + p[0].platforms + '（已满载）' + (p.length > 1 ? ' 等 ' + p.length + ' 处' : '') + '</div>';
+    }
+    h += '<div class="btn-row"><button class="btn ' + (ui.autoArmed ? 'orange' : '') + '" data-act="auto-apply" ' + (buyTotal ? '' : 'disabled') + '>' + (ui.autoArmed ? '再次点击确认增开 ' + buyTotal + ' 列' : '确认增开 ' + buyTotal + ' 列') + '</button></div>';
+    if (ui.autoArmed) h += '<div class="meta">再次点击确认 · 点击其他按钮即取消</div>';
+    h += '</div>';
+    return h;
+  }
+
+  function renderRoutes() {
+    const plan = sim.computeAutoPlan(); ui.autoPlan = plan;
+    const buyTotal = plan.items.reduce((a, x) => a + (x.buy || 0), 0);
+    let h = '<div class="sheet-sub">' + sim.routes.length + ' 条交路' + (uiPauses() ? ' · 时钟暂停' : '') + '</div>';
+    h += '<button class="card tap" style="display:block;width:100%;text-align:left;background:linear-gradient(135deg,#eef4ff,#fbfdff);border-color:#c9dcff" data-act="new-line">' +
+      '<div class="card-row"><div class="card-name">＋ 快速开新线</div><span class="arrow" style="color:#2f6bff">›</span></div><div class="meta">选择起点与途经站，参考已有线路设置后开通</div></button>';
+    h += '<div class="card hl"><div class="card-row"><div class="card-name">自动配车</div><span class="pill ' + (plan.totalDeficit ? (plan.canFully ? 'on' : 'orange') : 'on') + '">' + (plan.totalDeficit ? (plan.canFully ? '本次可全部配足' : '资金受限') : '运力充足') + '</span></div>' +
+      '<div class="meta">按当前客流估算，不保证最优线路' + (buyTotal ? ' · 本次可增开 ' + buyTotal + ' 列' : '') + '</div>' +
+      '<div class="btn-row"><button class="btn soft small" data-act="auto-toggle">' + (ui.autoOpen ? '收起方案' : '查看方案') + '</button></div>' +
+      (ui.autoOpen ? autoDetail(plan) : '') + '</div>';
+    if (!sim.routes.length) h += '<div class="empty">还没有交路。点地图上的车站「发车」，或使用「快速开新线」。</div>';
+    for (const r of sim.routes) {
+      const L = sim.line(r.lineId); const sp = sim.routeSpeed(r);
+      const trains = r.trains.map(id => sim.trainById[id]).filter(Boolean);
+      const load = trains.reduce((a, t) => a + (t.load || 0), 0); const cap = trains.length * sim.trainCapacity(r);
+      const bench = r.benchmark && sim.trainById[r.benchmark];
+      h += '<div class="card">' +
+        '<div class="card-row"><div class="card-name">' + lineTag(r.lineId) + ' ' + esc(sim.routeName(r)) + (r.service === 'express' ? ' <span class="pill orange">大站快车</span>' : '') + (bench ? ' <span class="pill blue">标杆 ' + bench.id + '</span>' : '') + '</div>' +
+        '<span class="pill">' + r.trains.length + ' 列</span></div>' +
+        '<div class="meta">运营 ' + sp + ' km/h · 间隔 ' + Math.round(r.headway / 60) + ' 分钟 · 今日载客 ' + Math.round(r.boarded) + ' 人</div>' +
+        '<div class="kv-grid"><div class="kv"><span>车上 / 定员</span><b>' + Math.round(load) + ' / ' + cap + ' 人</b></div>' +
+        '<div class="kv"><span>列车编组</span><b>' + (r.consist === 'long' ? '长编组' : '标准编组') + ' · ' + sim.model(r.modelId).name.replace('列车', '') + '</b></div></div>' +
+        '<div class="btn-row"><button class="btn soft small" data-act="route-add" data-id="' + r.id + '">增开</button>' +
+        '<button class="btn soft small" data-act="route-settings" data-id="' + r.id + '">设置</button>' +
+        '<button class="btn soft small" data-act="route-bench" data-id="' + r.id + '">' + (bench ? '取消标杆' : '设标杆') + '</button>' +
+        '<button class="btn warn small" data-act="route-close" data-id="' + r.id + '">关线</button></div></div>';
+    }
+    return h;
+  }
+
+  function renderNewLine() {
+    const lineIds = {}; for (const id in sim.segs) { if (sim.segs[id].built) lineIds[sim.segs[id].line] = 1; }
+    const ids = D.LINES.map(l => l.id).filter(id => lineIds[id]);
+    if (!ids.length) return '<div class="empty">尚无已铺通的线路</div>';
+    const nl = ui.newLine; if (!nl.lineId || ids.indexOf(nl.lineId) < 0) { nl.lineId = ids[0]; nl.fromIdx = 0; nl.toIdx = 1; }
+    const L = sim.line(nl.lineId);
+    const builtIdx = []; for (let i = 0; i < L.stations.length; i++) if (sim.stations[L.stations[i]].built) builtIdx.push(i);
+    if (builtIdx.length >= 2) {
+      if (builtIdx.indexOf(nl.fromIdx) < 0) nl.fromIdx = builtIdx[0];
+      if (builtIdx.indexOf(nl.toIdx) < 0 || nl.toIdx === nl.fromIdx) nl.toIdx = builtIdx[builtIdx.length - 1];
+    }
+    let h = '<div class="sheet-sub">选择起点与途经站，确认车型与时刻后开通</div><div class="sec">选择线路</div><div class="chips">';
+    for (const id of ids) { const l = sim.line(id); h += '<button class="chip ' + (nl.lineId === id ? 'on' : '') + '" data-act="nl-line" data-id="' + id + '"><span class="dot" style="background:' + l.color + '"></span>' + l.name + ' ' + l.nick + '</button>'; }
+    h += '</div>';
+    h += '<div class="sec">起点站 / 终点站</div><div class="consist-row">';
+    h += '<div class="consist"><b style="font-size:11px;color:#7c8b9d;font-weight:600">起点站</b><select id="nlFrom" data-change="nl-from" style="width:100%;margin-top:4px;border:0;background:transparent;font-size:13px;font-weight:800;outline:none">' + builtIdx.map(i => '<option value="' + i + '" ' + (i === nl.fromIdx ? 'selected' : '') + '>' + L.stations[i] + '</option>').join('') + '</select></div>';
+    h += '<div class="consist"><b style="font-size:11px;color:#7c8b9d;font-weight:600">终点站</b><select id="nlTo" data-change="nl-to" style="width:100%;margin-top:4px;border:0;background:transparent;font-size:13px;font-weight:800;outline:none">' + builtIdx.map(i => '<option value="' + i + '" ' + (i === nl.toIdx ? 'selected' : '') + '>' + L.stations[i] + '</option>').join('') + '</select></div></div>';
+    if (builtIdx.length < 2) h += '<div class="meta" style="color:#c9502e">该线路已通车车站不足 2 座，先铺轨</div>';
+    const m = sim.model(nl.model); const unlocked = sim.modelUnlocked(nl.model);
+    h += '<div class="sec">车型</div><button class="card tap" style="width:100%;text-align:left" data-act="open-models"><div class="card-row"><div style="flex:1"><div class="card-name">' + m.name + ' <span class="pill ' + (unlocked ? 'on' : 'off') + '">' + m.tag + '</span></div><div class="meta">' + m.vmax + ' km/h · ' + (nl.consist === 'long' && m.longOk ? 8 : m.cars) + ' 节 · 定员 ' + sim.trainCapacityBy(m.id, nl.consist) + ' 人</div><div class="meta">车价 ' + money(sim.trainPrice(m.id, nl.consist)) + (unlocked ? '' : ' · 未解锁') + '</div></div><div class="model-art" style="width:104px;flex:0 0 104px">' + trainSVG(m, nl.consist, sim.line(nl.lineId).color) + '</div></div></button>';
+    h += '<div class="sec">发车间隔</div><div class="chips">' + [120, 180, 300, 480].map(v => '<button class="chip ' + (nl.hw === v ? 'on' : '') + '" data-act="nl-hw" data-id="' + v + '">' + (v / 60) + ' 分钟</button>').join('') + '</div>';
+    h += '<div class="sec">停站模式</div><div class="chips"><button class="chip ' + (nl.service === 'local' ? 'on' : '') + '" data-act="nl-svc" data-id="local">站站停</button><button class="chip ' + (nl.service === 'express' ? 'on' : '') + '" data-act="nl-svc" data-id="express">大站快车（仅枢纽/高权重站）</button></div>';
+    const price = sim.trainPrice(nl.model, nl.consist); const can = unlocked && sim.cash >= price && builtIdx.length >= 2;
+    h += '<div style="height:12px"></div><button class="btn block big" data-act="create-route" ' + (can ? '' : 'disabled') + '>开通并购买 1 列（' + money(price) + '）</button><div class="foot-note">开通后可在「线路管理 → 自动配车」补足运力；在「设置」里延长交路。</div>';
+    return h;
+  }
+
+  function renderRouteSettings() {
+    const r = sim.route(ui.args.routeId); if (!r) return '<div class="empty">线路不存在</div>';
+    const L = sim.line(r.lineId);
+    const builtIdx = []; for (let i = 0; i < L.stations.length; i++) if (sim.stations[L.stations[i]].built) builtIdx.push(i);
+    let h = '<div class="sheet-sub">' + lineTag(r.lineId) + ' ' + esc(sim.routeName(r)) + ' · 在跑 ' + r.trains.length + ' 列</div>';
+    h += '<div class="sec">运行区间</div><div class="consist-row"><div class="consist"><b style="font-size:11px;color:#7c8b9d;font-weight:600">起点站</b><select data-change="rs-from" style="width:100%;margin-top:4px;border:0;background:transparent;font-size:13px;font-weight:800">' + builtIdx.map(i => '<option value="' + i + '" ' + (i === r.fromIdx ? 'selected' : '') + '>' + L.stations[i] + '</option>').join('') + '</select></div><div class="consist"><b style="font-size:11px;color:#7c8b9d;font-weight:600">终点站</b><select data-change="rs-to" style="width:100%;margin-top:4px;border:0;background:transparent;font-size:13px;font-weight:800">' + builtIdx.map(i => '<option value="' + i + '" ' + (i === r.toIdx ? 'selected' : '') + '>' + L.stations[i] + '</option>').join('') + '</select></div></div>';
+    h += '<div class="foot-note">修改区间会立即使列车回到两端重新发车；用于把交路延长到新铺通的站。</div>';
+    h += '<div class="sec">发车间隔</div><div class="chips">' + [120, 180, 300, 480].map(v => '<button class="chip ' + (r.headway === v ? 'on' : '') + '" data-act="rs-hw" data-id="' + v + '">' + (v / 60) + ' 分钟</button>').join('') + '</div>';
+    h += '<div class="sec">停站模式</div><div class="chips"><button class="chip ' + (r.service === 'local' ? 'on' : '') + '" data-act="rs-svc" data-id="local">站站停</button><button class="chip ' + (r.service === 'express' ? 'on' : '') + '" data-act="rs-svc" data-id="express">大站快车</button></div>';
+    const m = sim.model(r.modelId);
+    h += '<div class="sec">车底</div><button class="card tap" style="width:100%;text-align:left" data-act="open-models-change"><div class="card-row"><div style="flex:1"><div class="card-name">' + m.name + ' <span class="pill">' + (r.consist === 'long' ? '长编组' : '标准编组') + '</span></div><div class="meta">' + m.vmax + ' km/h · 定员 ' + sim.trainCapacity(r) + ' 人 · 改车底需补差价</div></div><div class="model-art" style="width:104px;flex:0 0 104px">' + trainSVG(m, r.consist, L.color) + '</div></div></button>';
+    h += '<div class="btn-row"><button class="btn soft" data-act="route-bench" data-id="' + r.id + '">' + (r.benchmark ? '取消本线标杆车' : '设为首列车为标杆车') + '</button><button class="btn ghost" data-act="back-routes">返回线路管理</button></div>';
+    h += '<div class="btn-row"><button class="btn warn" data-act="route-close" data-id="' + r.id + '">关闭这条交路（不退款）</button></div>';
+    return h;
+  }
+
+  function renderModels() {
+    const target = ui.modelTarget;
+    const std = ui.modelConsist;
+    const mNow = target === 'dispatch' ? ui.dispatch.model : target === 'newline' ? ui.newLine.model : (sim.route(ui.changeRouteId) || {}).modelId || 'a6';
+    let h = '<div class="sheet-sub">点击车型选择 · 上方可切换编组</div>';
+    h += '<div class="consist-row"><button class="consist ' + (std === 'std' ? 'on' : '') + '" data-act="pick-consist" data-id="std"><b>标准编组</b><small>按车型原编组（6 节 / 8 节）</small></button>' +
+      '<button class="consist ' + (std === 'long' ? 'on' : '') + '" data-act="pick-consist" data-id="long"><b>长编组</b><small>6 节加长至 8 节 · 定员与车价 ×1.33</small></button></div>';
+    h += '<div class="sec">全部车型 · ' + D.TRAINS.length + ' 款</div><div class="model-grid">';
+    for (const m of D.TRAINS) {
+      const unlocked = sim.modelUnlocked(m.id); const consist = std === 'long' && m.longOk ? 'long' : 'std';
+      const cars = consist === 'long' ? 8 : m.cars; const cap = sim.trainCapacityBy(m.id, consist); const price = sim.trainPrice(m.id, consist);
+      h += '<button class="model-card ' + (mNow === m.id ? 'on' : '') + (unlocked ? '' : ' locked') + '" data-act="pick-model" data-id="' + m.id + '">' +
+        '<div class="model-art">' + trainSVG(m, consist) + '</div>' +
+        '<div class="m-name">' + m.name + '</div><div class="m-meta">' + m.ref + '</div>' +
+        '<div class="m-meta">' + m.vmax + ' km/h · ' + cars + ' 节 · ' + cap + ' 人</div>' +
+        '<div class="m-meta">舒适度：' + m.comfortWord + '</div>' +
+        '<div class="m-price">' + money(price) + ' · 票价系数 ' + m.coef.toFixed(2) + '</div>' +
+        (unlocked ? '' : '<span class="m-lock pill off">' + (m.unlockTask || '') + ' 解锁</span>') +
+        '</button>';
+    }
+    h += '</div><div class="foot-note">车价与定员随「长编组」档位变化；列车在正线上的腰带颜色会自动取所在线路的官方标志色。部分 8 节车型不支持长编组。</div>';
+    return h;
+  }
+
+  function renderDispatch() {
+    const name = ui.args.station; const def = D.STATIONS[name]; const info = sim.stationInfo(name);
+    let h = '<div class="sheet-sub">站内列车 ' + info.parked + ' 列 · 站台 ' + info.platforms + ' 座 · 资金 ' + money(sim.cash) + '</div>';
+    if (!sim.stations[name].built) return h + '<div class="empty">该站尚未通车</div>';
+    const dirs = [];
+    for (const lid of def.lines) {
+      const L = sim.line(lid); const idx = L.stations.indexOf(name);
+      for (const d of [-1, 1]) {
+        const nb = idx + d; if (nb < 0 || nb >= L.stations.length) continue;
+        const seg = sim.seg(lid + ':' + Math.min(idx, nb));
+        if (!seg || !seg.built || seg.closed) continue;
+        if (!dirs.find(x => x.nb === L.stations[nb])) dirs.push({ nb: L.stations[nb], lineId: lid });
+      }
+    }
+    if (dirs.length && !dirs.find(d => d.nb === ui.dispatch.dir)) ui.dispatch.dir = dirs[0].nb;
+    const dm = ui.dispatch; const m = sim.model(dm.model); const unlocked = sim.modelUnlocked(m.id);
+    const cap = sim.trainCapacityBy(m.id, dm.consist), price = sim.trainPrice(m.id, dm.consist);
+    h += '<div class="sec">车型</div><button class="card tap" style="width:100%;text-align:left" data-act="open-models"><div class="card-row"><div style="flex:1;min-width:0"><div class="card-name">' + m.name + ' <span class="pill ' + (unlocked ? 'on' : 'off') + '">' + m.tag + '</span></div><div class="meta">' + m.vmax + ' km/h · ' + (dm.consist === 'long' && m.longOk ? 8 : m.cars) + ' 节 · 定员 ' + cap + ' 人 · 舒适度：' + m.comfortWord + '</div><div class="meta">车价 ' + money(price) + (unlocked ? '' : ' · ' + (m.unlockTask || '') + ' 解锁') + '</div></div><div class="model-art" style="width:106px;flex:0 0 106px">' + trainSVG(m, dm.consist, sim.line(def.lines[0]).color) + '</div></div></button>';
+    h += '<div class="sec">方向</div>';
+    if (!dirs.length) h += '<div class="meta" style="color:#c9502e">与相邻车站的区间尚未铺通，先到「建设」铺轨。</div>';
+    else { h += '<div class="dir-grid">'; for (const d of dirs) h += '<button class="dir-btn ' + (dm.dir === d.nb ? 'on' : '') + '" data-act="set-dir" data-id="' + d.nb + '"><span>下一站 ' + d.nb + '</span><small>' + compass(name, d.nb) + ' · ' + sim.line(d.lineId).name + '</small></button>'; h += '</div>'; }
+    h += '<div class="sec">发车间隔</div><div class="chips">' + [120, 180, 300, 480].map(v => '<button class="chip ' + (dm.hw === v ? 'on' : '') + '" data-act="set-hw" data-id="' + v + '">' + (v / 60) + ' 分钟</button>').join('') + '</div>';
+    h += '<div class="sec">停站模式</div><div class="chips"><button class="chip ' + (dm.service === 'local' ? 'on' : '') + '" data-act="set-svc" data-id="local">站站停</button><button class="chip ' + (dm.service === 'express' ? 'on' : '') + '" data-act="set-svc" data-id="express">大站快车</button></div>';
+    const can = !!dm.dir && unlocked && sim.cash >= price;
+    h += '<div style="height:12px"></div><button class="btn block big" data-act="do-dispatch" ' + (can ? '' : 'disabled') + '>' + (dirs.length ? '发车（' + money(price) + ' / 列）' : '暂无可发方向') + '</button>';
+    h += '<div class="btn-row"><button class="btn ghost" data-act="open-board" data-id="' + name + '">车站详情 · 本站大屏</button><button class="btn ghost" data-act="close-sheet">取消</button></div>';
+    h += '<div class="foot-note">首次发车会购买 1 列并创建往返交路；若该区间已有交路，发车会直接为该交路增开 1 列。</div>';
+    return h;
+  }
+
+  function stListHTML() {
+    const q = (ui.stationsQuery || '').trim();
+    const built = sim._builtList.map(n => sim.stationInfo(n)).sort((a, b) => b.waitingExact - a.waitingExact || b.demand - a.demand);
+    const list = built.filter(x => !q || x.name.indexOf(q) >= 0);
+    if (!list.length) return '<div class="empty">没有匹配的车站</div>';
+    let h = '';
+    for (const x of list.slice(0, 80)) {
+      const L = sim.line(x.def.lines[0]); const over = Math.max(0, x.parked - x.platforms);
+      const tier = x.tier === 'hub' ? '枢纽站' : x.tier === 'interchange' ? '换乘站' : '普通站';
+      const capNow = sim.cash >= x.expandCost; const maxed = x.platforms >= x.maxPlatforms;
+      h += '<div class="card"><div class="card-row"><div class="card-name">' + esc(x.name) + ' <span class="pill">' + tier + '</span> ' + x.def.lines.map(id => '<span class="dot" style="background:' + sim.line(id).color + '"></span>').join('') + '</div>' +
+        '<span class="pill ' + (over ? 'red' : x.parked ? 'blue' : 'on') + '">站台 ' + x.platforms + '/' + x.maxPlatforms + ' · 站内 ' + x.parked + (over ? '（超' + over + '）' : '') + '</span></div>' +
+        '<div class="kv-grid"><div class="kv"><span>待运</span><b>' + x.waiting + ' 人</b></div><div class="kv"><span>运走率</span><b class="' + (x.serveRate >= 0.95 ? 'good' : x.serveRate >= 0.7 ? 'warn' : 'bad') + '">' + pc(x.serveRate) + '</b></div>' +
+        '<div class="kv"><span>日需求</span><b>' + fm(x.demand) + ' 人</b></div><div class="kv"><span>客流上限</span><b>' + pc(x.ratio) + ' · ' + fm(x.waiting) + '/' + fm(x.cap) + '</b></div></div>' +
+        '<div class="bar ' + (x.ratio > 0.95 ? 'red' : '') + '"><i style="width:' + Math.round(clamp(x.ratio, 0, 1) * 100) + '%"></i></div>' +
+        '<div class="btn-row"><button class="btn soft small" data-act="open-board" data-id="' + x.name + '">查看详情</button>' +
+        '<button class="btn small ' + (maxed || !capNow ? '' : 'orange') + '" data-act="expand-platform" data-id="' + x.name + '" ' + (maxed || !capNow ? 'disabled' : '') + '>' + (maxed ? '站台已到顶' : '+1 站台 · ' + money(x.expandCost)) + '</button></div></div>';
+    }
+    if (list.length > 80) h += '<div class="foot-note">仅显示前 80 座车站，可用搜索缩小范围。</div>';
+    return h;
+  }
+  function renderStations() {
+    let h = '<div class="sheet-sub">一座站台停一列，仅限发车；站台规模决定客流上限</div>';
+    h += '<input id="stSearch" placeholder="搜索车站名，如 车公庙 / 罗湖" value="' + esc(ui.stationsQuery) + '" style="width:100%;padding:10px 12px;border:1px solid #e3ebf3;border-radius:12px;background:#fff;font-size:12px;outline:none;margin-bottom:8px">';
+    h += '<div class="meta" style="margin:0 2px 8px">已通车 ' + sim._builtList.length + ' 座 · 点击站名查看「本站大屏」</div><div id="stList">' + stListHTML() + '</div>';
+    return h;
+  }
+
+  function sparkline(vals, color) {
+    if (!vals.length) return '<div class="empty">尚无历史数据</div>';
+    const mx = Math.max.apply(null, vals) || 1; const w = 300, h = 44, pad = 3;
+    const pts = vals.map((v, i) => { const x = pad + (w - pad * 2) * (vals.length > 1 ? i / (vals.length - 1) : 1); const y = h - pad - (h - pad * 2) * (v / mx); return x.toFixed(1) + ',' + y.toFixed(1); }).join(' ');
+    return '<svg class="spark" viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none"><polyline points="' + pts + '" fill="none" stroke="' + color + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>';
+  }
+  function renderStats() {
+    const m = sim.metrics();
+    const generated = sim.today.generated || 0, alighted = sim.today.alighted || 0;
+    const served = generated > 0 ? alighted / generated : 1;
+    let h = '<div class="sheet-sub">第 ' + m.day + ' 天 · ' + m.clock + ' · 资金 ' + money(m.cash) + '</div>';
+    h += '<div class="stat4"><div class="kpi"><span>客运量</span><b>' + fm(m.pax) + ' 人</b></div><div class="kpi"><span>票款</span><b class="blue">+¥' + fm(sim.today.revenue) + '</b></div>' +
+      '<div class="kpi"><span>结余</span><b class="' + (m.profit >= 0 ? 'green' : 'red') + '">' + (m.profit >= 0 ? '+' : '-') + '¥' + fm(Math.abs(m.profit)) + '</b></div><div class="kpi"><span>满意度</span><b class="' + (m.sat >= 85 ? 'green' : m.sat >= 60 ? 'orange' : 'red') + '">' + Math.round(m.sat) + '%</b></div></div>';
+    h += '<div class="card"><div class="card-name">满意度明细</div>' +
+      '<div class="kv-grid"><div class="kv"><span>运走率</span><b>' + pc(served) + ' · ' + fm(alighted) + '/' + fm(generated) + ' 人</b></div>' +
+      '<div class="kv"><span>晚点率</span><b class="' + ((m.lateRate || 0) > 0.3 ? 'bad' : 'good') + '">' + pc(m.lateRate || 0) + '</b></div>' +
+      '<div class="kv"><span>站台拥挤</span><b>' + m.crowded + ' 站超员 · 最高 ' + (m.maxCrowd * 100).toFixed(0) + '%</b></div>' +
+      '<div class="kv"><span>满意度</span><b>' + Math.round(m.sat) + '%</b></div></div>' +
+      '<div class="meta" style="margin-top:8px">满意度 = 100 − 60% 站台压力 − 40% 晚点</div></div>';
+    h += '<div class="card"><div class="card-row"><span class="meta" style="margin:0">今日载客率</span><b style="font-size:12px">' + pc(served) + '</b></div><div class="bar green"><i style="width:' + Math.round(clamp(served, 0, 1) * 100) + '%"></i></div></div>';
+    // 24h 小时曲线（服务时段 06–24）
+    const hours = []; let mx = 0;
+    for (let hh = 6; hh <= 23; hh++) { const v = sim.hourly[hh] || 0; mx = Math.max(mx, v); hours.push({ hh, v }); }
+    h += '<div class="card"><div class="card-row"><div class="card-name">24 小时客流</div><span class="meta" style="margin:0">高峰 ' + (mx ? Math.round(mx) + ' 人/时' : '—') + '</span></div><div class="hchart">';
+    for (const it of hours) { const hp = mx ? Math.round(it.v / mx * 100) : 0; h += '<div class="col ' + (it.v >= mx * 0.8 && mx > 0 ? 'hot' : '') + '"><i style="height:' + Math.max(2, hp) + '%"></i><span>' + (it.hh === 6 || it.hh === 12 || it.hh === 18 ? it.hh + '时' : '') + '</span></div>'; }
+    h += '</div></div>';
+    // 累计客运量
+    const hist = sim.history.slice(-24).map(x => x.boarded);
+    h += '<div class="card"><div class="card-row"><div class="card-name">累计客运量</div><span class="pill blue">' + fm(sim.cumulative + sim.today.boarded) + ' 人</span></div>' + sparkline(hist.length ? hist : [sim.today.boarded], '#2f6bff') + '<div class="meta">最近 ' + hist.length + ' 天日客运量</div></div>';
+    // 参考去向
+    const stName = ui.selStation && sim.stations[ui.selStation] && sim.stations[ui.selStation].built ? ui.selStation : sim._builtList[0];
+    if (stName) {
+      const info = sim.stationInfo(stName);
+      h += '<div class="sec">参考去向 · ' + esc(stName) + '</div><div class="card">';
+      if (!info.dests.length) h += '<div class="meta">暂无可达去向</div>';
+      for (const d of info.dests) h += '<div class="kv" style="margin-top:6px"><span>' + esc(d.name) + '</span><b>' + Math.round(d.share * 100) + '%</b></div><div class="bar"><i style="width:' + Math.round(d.share * 100) + '%"></i></div>';
+      h += '<div class="meta" style="margin-top:8px">站台 ' + info.platforms + ' 座 · 站内 ' + info.parked + ' 列 · 待运 ' + info.waiting + ' 人 · 客流上限 ' + pc(info.ratio) + '</div>' +
+        '<div class="btn-row"><button class="btn soft small" data-act="open-board" data-id="' + esc(stName) + '">停站与车次</button><button class="btn small" data-act="open-dispatch" data-id="' + esc(stName) + '">从本站发车</button></div></div>';
+    }
+    // 车站客流榜
+    const ranking = sim._builtList.map(n => sim.stationInfo(n)).sort((a, b) => b.waitingExact - a.waitingExact).slice(0, 8);
+    h += '<div class="sec">车站待运榜</div><div class="card">';
+    ranking.forEach((x, i) => { h += '<div class="rank-row"><span class="rk">' + (i + 1) + '</span><span class="rn">' + esc(x.name) + '</span><span class="rv">待 ' + x.waiting + ' / 已运 ' + pc(x.serveRate) + '</span></div>'; });
+    h += '</div>';
+    return h;
+  }
+
+  function renderSettings() {
+    const s = sim.settings;
+    let h = '<div class="sheet-sub">常规</div>';
+    h += '<div class="card"><button class="set-row" data-act="toggle-report"><div class="set-main"><b>每日日报 · ' + (s.dailyReport ? '已开启' : '已关闭') + '</b><small>' + (s.dailyReport ? '每日 06:00 弹出运营日报' : '点击重新开启日报') + '</small></div><span class="switch ' + (s.dailyReport ? 'on' : '') + '"></span></button></div>';
+    h += '<div class="card"><button class="set-row" data-act="toggle-old"><div class="set-main"><b>老玩家模式 · ' + (s.oldPlayer ? '已开启' : '已关闭') + '</b><small>跳过引导 · 线路与车型不限任务 · 开线自动配车 · 点击' + (s.oldPlayer ? '关闭' : '开启') + '</small></div><span class="switch ' + (s.oldPlayer ? 'on' : '') + '"></span></button></div>';
+    h += '<div class="card"><button class="set-row" data-act="toggle-tracks"><div class="set-main"><b>曲目开关 · ' + s.tracks.filter(Boolean).length + '/6 开</b><small>展开 · 逐首开关</small></div><span class="arrow">' + (ui.settingsTracksOpen ? '⌃' : '›') + '</span></button>';
+    if (ui.settingsTracksOpen) { h += '<div class="settings-tracks"><div class="chips">'; for (let i = 0; i < 6; i++) h += '<button class="chip sm ' + (s.tracks[i] ? 'on' : '') + '" data-act="toggle-track" data-id="' + i + '">曲目 ' + (i + 1) + '</button>'; h += '</div><div class="meta" style="margin-top:6px">原生合成的 6 段轻音乐，无外部音频文件。</div></div>'; }
+    h += '</div>';
+    h += '<div class="sheet-sub">数据与存档</div>';
+    h += '<div class="card"><button class="set-row" data-act="open-save"><div class="set-main"><b>存档与备份</b><small>恢复 · 导出 · 导入</small></div><span class="arrow">›</span></button></div>';
+    h += '<div class="card"><button class="set-row" data-act="restart"><div class="set-main"><b>重新开始</b><small>清空并重新开始</small></div><span class="arrow">›</span></button></div>';
+    h += '<div class="sheet-sub">关于</div><div class="card"><div class="about-card"><div class="about-logo">口</div><div><b>口袋地铁 · 深圳</b><small>灵感来源：《口袋高铁》（人工智能Ding）· 深圳地铁真实线网 17 条线 432 站<br>构建 ' + sim.build + ' · 存档 v1</small></div></div></div>';
+    h += '<button class="btn block ghost" data-act="close-sheet" style="margin-top:6px">返回</button>';
+    return h;
+  }
+
+  function slotInfo(key) {
+    const raw = LS.get(key); if (!raw) return null;
+    try { const o = JSON.parse(raw); return { raw, meta: o.meta || {}, savedAt: o.savedAt || 0 }; } catch (e) { return { raw, meta: {}, savedAt: 0 }; }
+  }
+  function timeStr(ts) { if (!ts) return ''; const d = new Date(ts); return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
+  function slotRow(label, key, canStore) {
+    const s = slotInfo(key); const meta = s && s.meta;
+    let h = '<div class="card"><div class="slot-row"><div class="s-main"><b>' + label + '</b><small>' + (meta && meta.day ? '第 ' + meta.day + ' 天 · ' + (meta.clock || '') + ' · ' + money(meta.cash || 0) + ' · ' + (meta.lines || 0) + ' 线 / ' + (meta.stations || 0) + ' 站 · ' + timeStr(s.savedAt) : '空') + '</small></div><div class="s-btns">' +
+      (canStore ? '<button class="btn soft small" data-act="save-store" data-slot="' + key + '">存入</button>' : '') +
+      '<button class="btn small" data-act="save-load" data-slot="' + key + '" ' + (s ? '' : 'disabled') + '>读取</button>' +
+      (canStore ? '<button class="btn warn small" data-act="save-del" data-slot="' + key + '" ' + (s ? '' : 'disabled') + '>删</button>' : '') +
+      '</div></div></div>';
+    return h;
+  }
+  function renderSave() {
+    let h = '<div class="sheet-sub">自动存档 + 备份 + 3 个手动槽位；导出文本可跨设备备份</div>';
+    h += slotRow('自动存档', AUTO, false);
+    h += slotRow('上一次自动备份', BACKUP, false);
+    for (let i = 1; i <= 3; i++) h += slotRow('手动槽位 ' + i, 'pmetro.slot' + i, true);
+    h += '<div class="sec">导出</div><div class="card"><div class="meta">导出为 JSON 文件，或复制文本保存</div><div class="btn-row"><button class="btn small" data-act="export-file">下载 JSON</button><button class="btn soft small" data-act="export-copy">复制文本</button></div></div>';
+    h += '<div class="sec">导入</div><div class="card"><div class="meta">粘贴存档文本，或选择之前导出的 JSON 文件；导入前会先备份当前进度</div>' +
+      '<textarea class="imp" id="impText" placeholder="在此粘贴存档 JSON 文本…">' + esc(ui.importText || '') + '</textarea>' +
+      '<input type="file" id="impFile" accept=".json,application/json,text/plain" style="margin-top:6px;font-size:11px;width:100%">' +
+      (ui.importConfirm ? '<div class="meta" style="color:#2f6bff;margin-top:6px">已识别存档，再次点击「确认导入」将覆盖当前进度。</div>' : '') +
+      '<div class="btn-row"><button class="btn ' + (ui.importConfirm ? 'orange' : 'soft') + ' small" data-act="import-apply">' + (ui.importConfirm ? '确认导入并覆盖' : '校验并导入') + '</button></div></div>';
+    h += '<button class="btn block ghost" data-act="open-settings">返回设置</button>';
+    return h;
+  }
+
+  /* ---------------- 大屏 / 日报 / 弹窗 ---------------- */
+  function showBoard(name) {
+    const info = sim.stationInfo(name); const arr = sim.stationArrivals(name, 12);
+    const now = sim.clockSec();
+    const legend = '<div class="board-legend"><span><i style="background:#3b82f6"></i>短编正编</span><span><i style="background:#eab308"></i>长编正编</span><span><i style="background:#a855f7"></i>短编反编</span><span><i style="background:#22c55e"></i>长编反编</span></div>';
+    let rows = '';
+    for (const a of arr) {
+      const col = (a.cars >= 8 ? (a.dir === 1 ? '#eab308' : '#22c55e') : (a.dir === 1 ? '#3b82f6' : '#a855f7'));
+      rows += '<tr><td class="id">' + a.trainId + '</td><td>' + esc(a.from) + '</td><td>' + esc(a.to) + '</td><td>' + sim.hhmm(now + a.eta) + '</td><td>' + a.platform + '</td><td><span style="display:inline-flex;align-items:center;gap:4px"><i style="width:7px;height:7px;border-radius:50%;background:' + col + ';display:inline-block"></i>' + a.cars + ' 节</span></td><td class="' + (a.late ? 'late' : 'ok') + '">' + (a.late ? '晚点' : '正点') + '</td></tr>';
+    }
+    $('boardCard').innerHTML =
+      '<div class="board-kicker">STATION BOARD · 本站大屏</div>' +
+      '<div class="board-head"><h1>' + esc(name) + '</h1><div class="bclock">现在<b>' + sim.clockString() + '</b></div></div>' +
+      '<div class="board-sub">在途 ' + sim.trains.length + ' 列 · 站台 ' + info.platforms + ' 座 · 待运 ' + info.waiting + ' 人 · 当日 ' + info.def.lines.map(id => sim.line(id).name).join(' / ') + '</div>' +
+      legend +
+      '<table class="board-table"><thead><tr><th>车次</th><th>始发站</th><th>终到站</th><th>到/开</th><th>站台</th><th>编组</th><th>状态</th></tr></thead><tbody>' +
+      (rows || '<tr><td colspan="7" style="text-align:center;color:#7f92ab;padding:26px 0">暂无列车经过本站</td></tr>') +
+      '</tbody></table>' +
+      '<div style="font-size:10.5px;color:#6f829a;margin-top:12px">仅显示本站接下来最多 12 趟列车</div>' +
+      '<button class="board-close" data-act="close-board">关闭大屏</button>';
+    $('boardModal').hidden = false;
+  }
+  function showReport(r) {
+    const h = '<h3>第 ' + r.day + ' 天 运营日报</h3><div class="sub">06:00 日终结算 · 资金 ' + money(r.cash) + '</div>' +
+      '<div class="report-grid"><div class="r-item"><span>客运量</span><b class="blue">' + fm(r.boarded) + ' 人</b></div><div class="r-item"><span>票款</span><b class="green">+¥' + fm(r.revenue) + '</b></div>' +
+      '<div class="r-item"><span>运营成本</span><b class="red">-¥' + fm(r.cost) + '</b></div><div class="r-item"><span>当日结余</span><b class="' + (r.profit >= 0 ? 'green' : 'red') + '">' + (r.profit >= 0 ? '+' : '-') + '¥' + fm(Math.abs(r.profit)) + '</b></div>' +
+      '<div class="r-item"><span>满意度</span><b class="' + (r.sat >= 85 ? 'green' : r.sat >= 60 ? 'orange' : 'red') + '">' + Math.round(r.sat) + '%</b></div><div class="r-item"><span>运走率</span><b>' + pc(r.servedRate) + '</b></div>' +
+      '<div class="r-item"><span>晚点率</span><b>' + pc(r.lateRate) + '</b></div><div class="r-item"><span>站台超员</span><b>' + r.crowded + ' 站 · 最高 ' + Math.round(r.maxCrowd * 100) + '%</b></div></div>' +
+      (r.subsidy ? '<div class="meta" style="color:#128a52">财政拨款到账：+' + money(r.subsidy) + '</div>' : '') +
+      (r.invest ? '<div class="meta">当日建设与购车投入：' + money(r.invest) + '</div>' : '') +
+      '<button class="btn block big" data-act="close-report" style="margin-top:14px">知道了</button>';
+    $('modalCard').innerHTML = h; $('modal').hidden = false;
+  }
+
+  /* ---------------- 动作处理 ---------------- */
+  function resetArmed() { ui.autoArmed = false; }
+  function onSheetClick(e) {
+    const el = e.target.closest('[data-act]'); if (!el) return;
+    const act = el.dataset.act, id = el.dataset.id;
+    if (act !== 'auto-apply' && act !== 'import-apply') resetArmed();
+    switch (act) {
+      case 'goto-build': openSheet('build'); break;
+      case 'close-sheet': closeSheet(); break;
+      case 'open-dispatch': openDispatch(id); break;
+      case 'open-board': showBoard(id); break;
+      case 'set-dir': ui.dispatch.dir = id; renderSheet(); break;
+      case 'set-hw': ui.dispatch.hw = Number(id); renderSheet(); break;
+      case 'set-svc': ui.dispatch.service = id; renderSheet(); break;
+      case 'open-models': ui.modelTarget = ui.sheet === 'newline' ? 'newline' : 'dispatch'; ui.modelConsist = ui.modelTarget === 'newline' ? ui.newLine.consist : ui.dispatch.consist; openSheet('models'); break;
+      case 'open-models-change': ui.modelTarget = 'change'; ui.changeRouteId = ui.args.routeId; const rr = sim.route(ui.changeRouteId); ui.modelConsist = rr ? rr.consist : 'std'; openSheet('models'); break;
+      case 'pick-consist': ui.modelConsist = id; renderSheet(); break;
+      case 'pick-model': {
+        const m = sim.model(id);
+        if (!sim.modelUnlocked(id)) { toast(m.name + ' 需完成 ' + (m.unlockTask || '任务') + ' 解锁（或开启老玩家模式）'); return; }
+        const consist = ui.modelConsist === 'long' && m.longOk ? 'long' : 'std';
+        if (ui.modelTarget === 'dispatch') { ui.dispatch.model = id; ui.dispatch.consist = consist; openSheet('dispatch', { station: ui.selStation }); }
+        else if (ui.modelTarget === 'newline') { ui.newLine.model = id; ui.newLine.consist = consist; openSheet('newline'); }
+        else if (ui.modelTarget === 'change') {
+          const res = sim.setRouteModel(ui.changeRouteId, id, consist);
+          if (res.ok) { sim.save(); toast(res.msg); openSheet('routesettings', { routeId: ui.changeRouteId }); }
+          else { toast(res.msg); }
+        }
+        break;
+      }
+      case 'do-dispatch': {
+        const dm = ui.dispatch; const res = sim.dispatchFrom(ui.args.station, dm.dir, dm.model, dm.consist, dm.hw, dm.service);
+        if (res.ok) { sim.save(); toast(res.added ? '已为该交路增开 1 列' : '已发车 · ' + sim.routeLabel(res.route)); renderSheet(); updateHud(); }
+        else toast(res.msg);
+        break;
+      }
+      case 'new-line': openSheet('newline'); break;
+      case 'nl-line': ui.newLine.lineId = id; ui.newLine.fromIdx = 0; ui.newLine.toIdx = 1; ui.newLine.hw = ui.newLine.hw || 480; renderSheet(); break;
+      case 'nl-hw': ui.newLine.hw = Number(id); renderSheet(); break;
+      case 'nl-svc': ui.newLine.service = id; renderSheet(); break;
+      case 'create-route': {
+        const nl = ui.newLine; const res = sim.createRoute({ lineId: nl.lineId, fromIdx: nl.fromIdx, toIdx: nl.toIdx, modelId: nl.model, consist: nl.consist, headway: nl.hw, service: nl.service });
+        if (res.ok) { sim.save(); toast('已开通 ' + sim.routeLabel(res.route)); openSheet('routes'); }
+        else toast(res.msg);
+        break;
+      }
+      case 'auto-toggle': ui.autoOpen = !ui.autoOpen; renderSheet(); break;
+      case 'auto-apply': {
+        if (!ui.autoArmed) { ui.autoArmed = true; renderSheet(); return; }
+        ui.autoArmed = false;
+        const plan = sim.computeAutoPlan(); const buyTotal = plan.items.reduce((a, x) => a + (x.buy || 0), 0);
+        if (!buyTotal) { toast('无需增开'); renderSheet(); return; }
+        sim.applyAutoPlan(plan); sim.save(); toast('已增开 ' + buyTotal + ' 列'); renderSheet(); updateHud();
+        break;
+      }
+      case 'route-add': {
+        const res = sim.addTrain(id); if (res.ok) { sim.save(); toast(res.msg); } else toast(res.msg); renderSheet(); updateHud(); break;
+      }
+      case 'route-settings': openSheet('routesettings', { routeId: id }); break;
+      case 'route-bench': {
+        const r = sim.route(id); if (r) { sim.setBenchmark(id, r.trains[0]); sim.save(); toast(r.benchmark ? '已设 ' + r.benchmark + ' 为本线标杆车' : '已取消标杆车'); }
+        renderSheet(); break;
+      }
+      case 'route-close': {
+        const r = sim.route(id); if (!r) break;
+        if (!window.confirm('确认关闭「' + sim.routeName(r) + '」交路？列车将下线且不退款。')) break;
+        sim.closeRoute(id); sim.save(); toast('已关线'); openSheet('routes'); updateHud(); break;
+      }
+      case 'back-routes': openSheet('routes'); break;
+      case 'rs-hw': sim.setRouteHeadway(ui.args.routeId, Number(id)); sim.save(); renderSheet(); break;
+      case 'rs-svc': sim.setRouteService(ui.args.routeId, id); sim.save(); renderSheet(); break;
+      case 'pick-grade': ui.buildGrade = Number(id); renderSheet(); break;
+      case 'build-start': {
+        const s = sim.seg(id); const L = sim.line(s.line); const g = sim.gradesForLine(s.line).indexOf(ui.buildGrade) >= 0 ? ui.buildGrade : L.vmax;
+        const res = sim.startBuild(id, g);
+        if (res.ok) { sim.save(); toast(res.msg); } else toast(res.msg);
+        renderSheet(); updateHud(); break;
+      }
+      case 'expand-platform': {
+        const res = sim.expandPlatform(id); if (res.ok) { sim.save(); toast(res.msg); } else toast(res.msg);
+        renderSheet(); updateHud(); break;
+      }
+      case 'toggle-report': sim.settings.dailyReport = !sim.settings.dailyReport; sim.save(); renderSheet(); break;
+      case 'toggle-old': sim.settings.oldPlayer = !sim.settings.oldPlayer; sim.save(); renderSheet(); if (sim.settings.oldPlayer) toast('老玩家模式已开启：开线自动配车、车型全解锁'); break;
+      case 'toggle-tracks': ui.settingsTracksOpen = !ui.settingsTracksOpen; renderSheet(); break;
+      case 'toggle-track': { const i = Number(id); sim.settings.tracks[i] = !sim.settings.tracks[i]; sim.save(); syncAudio(); renderSheet(); break; }
+      case 'open-save': openSheet('save'); break;
+      case 'open-settings': openSheet('settings'); break;
+      case 'restart': {
+        if (!window.confirm('确认重新开始运营？当前进度会先备份到「上一次自动备份」。')) break;
+        LS.set(BACKUP, sim.serialize());
+        sim.reset(); sim.save(); closeSheet(); ui.stationQuery = ''; toast('已重新开始'); updateHud(); fitView(false, true); break;
+      }
+      case 'save-store': { const slot = el.dataset.slot; LS.set(slot, sim.serialize()); toast('已存入 ' + (slot.replace('pmetro.slot', '手动槽位 '))); renderSheet(); break; }
+      case 'save-load': {
+        const slot = el.dataset.slot; const raw = LS.get(slot); if (!raw) { toast('该槽位为空'); break; }
+        if (!window.confirm('读取该存档将覆盖当前进度（当前进度会先写入备份），确认继续？')) break;
+        try { LS.set(BACKUP, sim.serialize()); sim.loadState(raw); sim.save(); toast('读取成功 · 第 ' + sim.day + ' 天'); closeSheet(); updateHud(); fitView(false, true); }
+        catch (err) { toast('存档损坏：' + err.message); }
+        break;
+      }
+      case 'save-del': { const slot = el.dataset.slot; if (!window.confirm('删除该手动槽位？')) break; LS.del(slot); toast('已删除'); renderSheet(); break; }
+      case 'export-file': {
+        const raw = sim.serialize(); const blob = new Blob([raw], { type: 'application/json' });
+        const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = '口袋地铁_第' + sim.day + '天_' + sim.clockString().replace(':', '') + '.json';
+        document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); toast('已导出 JSON 文件'); break;
+      }
+      case 'export-copy': {
+        const raw = sim.serialize();
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(raw).then(() => toast('已复制存档文本'), () => { ui.importText = raw; renderSheet(); toast('已放入下方文本框，可手动复制'); });
+        else { ui.importText = raw; renderSheet(); toast('已放入下方文本框，可手动复制'); }
+        break;
+      }
+      case 'import-apply': {
+        const raw = (ui.importText || '').trim(); if (!raw) { toast('请先粘贴存档文本或选择文件'); break; }
+        if (ui.importConfirm !== raw) {
+          try { const o = JSON.parse(raw); if (!o.state || !o.meta) throw new Error('缺少必要字段'); ui.importConfirm = raw; toast('已识别：第 ' + o.meta.day + ' 天 · ' + money(o.meta.cash || 0) + '，再点一次确认导入'); renderSheet(); }
+          catch (err) { ui.importConfirm = ''; toast('存档无效：' + err.message); }
+          return;
+        }
+        try { LS.set(BACKUP, sim.serialize()); sim.loadState(raw); sim.save(); ui.importConfirm = ''; ui.importText = ''; toast('导入成功 · 第 ' + sim.day + ' 天'); closeSheet(); updateHud(); fitView(false, true); }
+        catch (err) { toast('导入失败：' + err.message); }
+        break;
+      }
+    }
+  }
+  function onSheetChange(e) {
+    const el = e.target.closest('[data-change]'); if (!el) return;
+    const ch = el.dataset.change; const v = Number(el.value);
+    if (ch === 'nl-from') { ui.newLine.fromIdx = v; if (ui.newLine.toIdx === v) ui.newLine.toIdx = v + 1; renderSheet(); }
+    else if (ch === 'nl-to') { ui.newLine.toIdx = v; renderSheet(); }
+    else if (ch === 'rs-from' || ch === 'rs-to') {
+      const r = sim.route(ui.args.routeId); if (!r) return;
+      const a = ch === 'rs-from' ? v : r.fromIdx, b = ch === 'rs-to' ? v : r.toIdx;
+      const res = sim.setRouteRange(r.id, a, b);
+      if (res.ok) { sim.save(); toast(res.msg); } else toast(res.msg);
+      renderSheet();
+    }
+  }
+  function onSheetInput(e) {
+    if (e.target && e.target.id === 'stSearch') { ui.stationsQuery = e.target.value; const box = $('stList'); if (box) box.innerHTML = stListHTML(); }
+    else if (e.target && e.target.id === 'impText') { ui.importText = e.target.value; ui.importConfirm = ''; }
+  }
+  $('sheetBody').addEventListener('click', onSheetClick);
+  $('sheetBody').addEventListener('change', onSheetChange);
+  $('sheetBody').addEventListener('input', onSheetInput);
+  $('sheetBody').addEventListener('change', e => {
+    if (e.target && e.target.id === 'impFile') {
+      const f = e.target.files && e.target.files[0]; if (!f) return;
+      const rd = new FileReader(); rd.onload = () => { ui.importText = String(rd.result || ''); ui.importConfirm = ''; renderSheet(); toast('已读入文件，请点击「校验并导入」'); }; rd.readAsText(f);
+    }
+  });
+  $('sheetClose').addEventListener('click', closeSheet);
+
+  /* ---------------- HUD / 循环 ---------------- */
+  function uiPauses() {
+    if (!$('modal').hidden || !$('boardModal').hidden) return true;
+    if ($('sheet').classList.contains('open')) return ['tasks', 'routes', 'stations', 'stats', 'settings', 'save', 'routesettings', 'newline'].indexOf(ui.sheet) >= 0;
+    return false;
+  }
+  let lastHud = 0;
+  function updateHud(force) {
+    const now = performance.now(); if (!force && now - lastHud < 120) return; lastHud = now;
+    const m = sim.metrics();
+    $('hudCash').textContent = money(m.cash);
+    $('hudSat').textContent = Math.round(m.sat) + '%';
+    const satEl = $('hudSat'); satEl.className = 'sat ' + (m.sat >= 85 ? 'good' : m.sat >= 60 ? '' : 'bad');
+    $('hudClock').textContent = m.clock;
+    $('speedBtn').textContent = sim.speed + 'x';
+    $('speedBtn').classList.toggle('active', sim.speed > 1);
+    $('muteBtn').textContent = sim.settings.muted ? '✕' : '♪';
+    $('muteBtn').classList.toggle('active', sim.settings.muted);
+    const curTask = sim.tasks.current ? sim.task(sim.tasks.current) : null;
+    const focus = ui.selStation && sim.stations[ui.selStation] && sim.stations[ui.selStation].built ? ui.selStation : '深圳';
+    $('tickerMain').textContent = focus + ' · 第 ' + m.day + ' 天 · 今日 ' + (sim.today.boarded / 10000).toFixed(1) + ' 万人 · 票款 ' + money(m.revenue);
+    $('tickerTask').textContent = curTask ? (curTask.id + ' ' + curTask.name + ' · ' + curTask.desc) : '任务全部完成 · 自由经营深圳地铁网';
+    $('bTasks').textContent = curTask ? (D.TASKS.indexOf(curTask) + 1) : '✓';
+    $('bBuild').textContent = sim.buildableSegs().length;
+    $('bRoutes').textContent = sim.routes.length;
+    $('bStations').textContent = sim._builtList.length;
+    $('bStats').textContent = 'D' + m.day;
+    const hint = $('hint');
+    if (!sim.routes.length && !sim.settings.oldPlayer) { hint.style.display = 'block'; } else { hint.style.display = 'none'; }
+    updateBuildStrip();
+  }
+  function updateBuildStrip() {
+    const el = $('buildStrip'); if (!el) return;
+    const list = [];
+    for (const id in sim.segs) { const s = sim.segs[id]; if (s.building) list.push(s); }
+    if (!list.length) {
+      if (!el.hidden) { el.hidden = true; el.innerHTML = ''; }
+      if (ui.sheet === 'build' && updateBuildStrip._key) { updateBuildStrip._key = ''; renderSheet(); }
+      return;
+    }
+    el.hidden = false;
+    let h = '';
+    list.slice(0, 3).forEach(s => {
+      const L = sim.line(s.line); const p = Math.round(clamp(s.progress || 0, 0, 1) * 100);
+      h += '<div class="bchip"><span class="bdot" style="background:' + L.color + '"></span><span class="btxt">' + L.name + ' ' + s.a + '—' + s.b + '</span><b>' + p + '%</b><i class="bbar"><em style="width:' + p + '%;background:' + L.color + '"></em></i></div>';
+    });
+    if (list.length > 3) h += '<div class="bchip more">+' + (list.length - 3) + ' 段在建</div>';
+    el.innerHTML = h;
+    if (ui.sheet === 'build') {
+      const key = list.map(s => s.id).join(',');
+      if (updateBuildStrip._key !== key) { updateBuildStrip._key = key; renderSheet(); }
+      else {
+        list.forEach(s => {
+          const v = Math.round(clamp(s.progress || 0, 0, 1) * 100);
+          document.querySelectorAll('[data-live-seg="' + s.id + '"].live-pct').forEach(n => { n.textContent = v + '%'; });
+          document.querySelectorAll('[data-live-seg="' + s.id + '"].live-fill').forEach(n => { n.style.width = v + '%'; });
+        });
+      }
+    } else updateBuildStrip._key = '';
+  }
+  function loop(now) {
+    const dt = Math.min(0.1, (now - (loop.last || now)) / 1000); loop.last = now;
+    const pausedByUI = uiPauses();
+    if (!pausedByUI) sim.update(dt);
+    syncVis(pausedByUI ? 0 : dt);
+    view.shiftY += (view.shiftTarget - view.shiftY) * Math.min(1, dt * 9);
+    const rep = sim.consumeReport(); if (rep && sim.settings.dailyReport && $('modal').hidden) { showReport(rep); }
+    const tn = sim.consumeTaskNotice(); if (tn) toast('任务完成：' + tn.id + ' ' + tn.name + ' · 财政拨款 ' + money(tn.reward), 2600);
+    updateHud();
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  /* ---------------- 事件绑定 ---------------- */
+  $('dock').addEventListener('click', e => {
+    const btn = e.target.closest('[data-tab]'); if (!btn) return;
+    const tab = btn.dataset.tab;
+    if (ui.sheet === tab) { closeSheet(); return; }
+    openSheet(tab);
+  });
+  $('settingsBtn').addEventListener('click', () => { if (ui.sheet === 'settings') closeSheet(); else openSheet('settings'); });
+  $('speedBtn').addEventListener('click', () => { const arr = [1, 2, 4, 8]; sim.speed = arr[(arr.indexOf(sim.speed) + 1) % arr.length]; toast('速度 ' + sim.speed + 'x', 900); updateHud(true); });
+  $('muteBtn').addEventListener('click', () => { sim.settings.muted = !sim.settings.muted; sim.save(); syncAudio(); updateHud(true); });
+  $('fitBtn').addEventListener('click', () => { fitView(false); });
+  $('zoomIn').addEventListener('click', () => zoomAt(W / 2, H / 2, 1.25));
+  $('zoomOut').addEventListener('click', () => zoomAt(W / 2, H / 2, 0.8));
+  $('hint').addEventListener('click', () => openDispatch('罗湖'));
+  $('modalCard').addEventListener('click', e => {
+    const el = e.target.closest('[data-act="close-report"]'); if (el) { $('modal').hidden = true; }
+  });
+  $('modal').addEventListener('click', e => { if (e.target === $('modal')) $('modal').hidden = true; });
+  $('boardCard').addEventListener('click', e => { if (e.target.closest('[data-act="close-board"]')) $('boardModal').hidden = true; });
+  $('boardModal').addEventListener('click', e => { if (e.target === $('boardModal')) $('boardModal').hidden = true; });
+  document.addEventListener('pointerdown', () => { AudioBox.ensure(); syncAudio(); }, { once: true });
+  window.addEventListener('resize', () => { resize(); });
+  window.addEventListener('pagehide', () => { try { sim.save(); } catch (e) {} });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { try { sim.save(); } catch (e) {} } });
+  setInterval(() => { if (!uiPauses()) { try { sim.save(); } catch (e) {} } }, 10000);
+
+  /* ---------------- 启动 ---------------- */
+  resize();
+  updateHud(true);
+  syncAudio();
+  requestAnimationFrame(loop);
+  // 首次进入：若完全没有运行中的交路，提示玩家点罗湖
+  if (!sim.routes.length) { ui.selStation = '罗湖'; }
+})();
