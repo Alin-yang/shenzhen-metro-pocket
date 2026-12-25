@@ -541,7 +541,7 @@
         const g = t.onboard[key];
         if (g.alightAt === stationName) {
           if (g.dest === stationName) {
-            const rev = D.fare(g.km) * model.coef * g.count;
+            const rev = D.fare(g.km) * (P.fareScale || 1) * model.coef * g.count;
             this.cash += rev; this.today.revenue += rev; route.rev += rev; this.today.alighted += g.count;
           } else {
             if (st.dests.some(d => d.name === g.dest)) {

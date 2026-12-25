@@ -148,6 +148,7 @@ TASKS.forEach(t => { if (!t.segs.length) throw new Error('no segs for ' + t.id);
 
 const PARAMS = {
   initialCash: 6000000,
+  fareScale: 2.5,              // 综合票款系数：票款 = 深圳里程票价 × 2.5 × 车型票价系数（平衡铺轨成本与收益节奏）
   timeScale: 480,           // 1x：现实 1 秒 = 游戏 480 秒（1 个游戏日 = 3 分钟）
   dayStartSec: 21600,          // 06:00
   baseDemand: 12000,           // 每权重单位日客流

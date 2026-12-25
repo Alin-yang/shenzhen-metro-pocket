@@ -862,6 +862,8 @@
     let h = '<div class="sheet-sub">第 ' + m.day + ' 天 · ' + m.clock + ' · 资金 ' + money(m.cash) + '</div>';
     h += '<div class="stat4"><div class="kpi"><span>客运量</span><b>' + fm(m.pax) + ' 人</b></div><div class="kpi"><span>票款</span><b class="blue">+¥' + fm(sim.today.revenue) + '</b></div>' +
       '<div class="kpi"><span>结余</span><b class="' + (m.profit >= 0 ? 'green' : 'red') + '">' + (m.profit >= 0 ? '+' : '-') + '¥' + fm(Math.abs(m.profit)) + '</b></div><div class="kpi"><span>满意度</span><b class="' + (m.sat >= 85 ? 'green' : m.sat >= 60 ? 'orange' : 'red') + '">' + Math.round(m.sat) + '%</b></div></div>';
+    const avgTicket = sim.today.boarded > 0 ? sim.today.revenue / sim.today.boarded : 0;
+    h += '<div class="card"><div class="card-row"><div class="card-name">票款构成</div><span class="pill blue">人均 ¥' + avgTicket.toFixed(2) + '</span></div><div class="meta">里程票价（2 元起步）× 综合票款系数 ' + (D.PARAMS.fareScale || 1) + ' × 车型票价系数；换乘连续计费、出站一次结算。</div></div>';
     h += '<div class="card"><div class="card-name">满意度明细</div>' +
       '<div class="kv-grid"><div class="kv"><span>运走率</span><b>' + pc(served) + ' · ' + fm(alighted) + '/' + fm(generated) + ' 人</b></div>' +
       '<div class="kv"><span>晚点率</span><b class="' + ((m.lateRate || 0) > 0.3 ? 'bad' : 'good') + '">' + pc(m.lateRate || 0) + '</b></div>' +
