@@ -51,7 +51,7 @@
       this.today = this._blankToday();
       this.history = []; this.cumulative = 0; this.hourly = new Array(24).fill(0);
       this.counters = { route: 1, train: 1 };
-      this.settings = { dailyReport: true, oldPlayer: false, muted: false, tracks: [true, false, false, false, false, false] };
+      this.settings = { dailyReport: true, oldPlayer: false, muted: false, waitBadge: true, tracks: [true, false, false, false, false, false] };
       this.lastReport = null; this._satT = -1;
       this._builtList = []; this._builtKm = 0; this._building = new Set();
       this._buildDone('L1:0', true);
@@ -754,7 +754,7 @@
       this.today = Object.assign(this._blankToday(), s.today || {});
       this.history = s.history || []; this.cumulative = s.cumulative || 0;
       this.counters = Object.assign({ route: 1, train: 1 }, s.counters || {});
-      this.settings = Object.assign({ dailyReport: true, oldPlayer: false, muted: false, tracks: [true, false, false, false, false, false] }, s.settings || {});
+      this.settings = Object.assign({ dailyReport: true, oldPlayer: false, muted: false, waitBadge: true, tracks: [true, false, false, false, false, false] }, s.settings || {});
       this.lastReport = null; this._satT = -1;
       this._rebuildCaches();
       this.recomputeNetwork();

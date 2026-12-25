@@ -350,6 +350,10 @@
       const nm = sim.line(r.lineId).stations[t.cur]; parkedMap[nm] = (parkedMap[nm] || 0) + 1;
     }
 
+    // 候车标识配色与分档：<400 人 畅通（绿）/ 400–900 人 积压（橙）/ ≥900 人 超过一列车定员（红）
+    const WAIT_MID = 400, WAIT_HIGH = 900, WAIT_RING_FULL = 1800;
+    const waitColor = c => c <= 0 ? '#8a9db0' : c >= WAIT_HIGH ? '#e2473c' : c >= WAIT_MID ? '#ef9b1b' : '#2aa96a';
+
     // 5) 已建车站
     const labelList = [];
     for (const s of D.STATIONS_LIST) {
@@ -365,14 +369,44 @@
       for (const lid of s.lines) { const L = sim.line(lid); for (let i = 0; i < L.segKm.length; i++) { if (sim.segs[lid + ':' + i].built) { liveLines.push(lid); break; } } }
       if (sel) { ctx.beginPath(); ctx.arc(q.x, q.y, r + 11, 0, Math.PI * 2); ctx.fillStyle = 'rgba(47,107,255,.15)'; ctx.fill(); }
       ctx.beginPath(); ctx.arc(q.x, q.y, r + 3.4, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,255,255,.92)'; ctx.fill();
-      if (crowded) {
-        ctx.beginPath(); ctx.arc(q.x, q.y, r + 6.2, 0, Math.PI * 2); ctx.lineWidth = 2.2; ctx.strokeStyle = '#f08a1c'; ctx.stroke();
-      }
       ctx.beginPath(); ctx.arc(q.x, q.y, r, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill();
       ctx.lineWidth = hub ? 2.8 : inter ? 2.3 : 2.0;
       ctx.strokeStyle = sel ? '#2f6bff' : hub ? darken(sim.line(s.lines[0]).color, 0.3) : '#243346'; ctx.stroke();
       if (inter) { ctx.beginPath(); ctx.arc(q.x, q.y, r * 0.42, 0, Math.PI * 2); ctx.fillStyle = sim.line(s.lines[0]).color; ctx.fill(); }
-      labelList.push({ s, q, r, inter, hub, sel, liveLines });
+      labelList.push({ s, q, r, inter, hub, sel, liveLines, st, ratio, crowded });
+    }
+
+    // 候车人数气泡：高缩放显示全部站，缩放较小时按拥挤度优先保留前若干站
+    const badgeAllZoom = view.scale >= 24;
+    if (!sim.settings || sim.settings.waitBadge !== false) {
+      const limit = badgeAllZoom ? 0 : view.scale >= 13 ? 16 : 7;
+      const cands = labelList.filter(it => badgeAllZoom || it.st.waiting >= 1);
+      cands.sort((a, b) => ((b.crowded ? 1 : 0) - (a.crowded ? 1 : 0)) || (b.ratio - a.ratio) || (b.st.waiting - a.st.waiting));
+      let shown = 0;
+      for (const it of cands) {
+        if (!limit) { it.badge = true; continue; }
+        if (shown >= limit && !it.sel && !(it.crowded && shown < limit + 6)) continue;
+        it.badge = true; shown++;
+      }
+    }
+
+    // 5b) 站台负荷环：圆环进度 = 候车人数 / 1800（约两列车定员），颜色按积压分档
+    for (const it of labelList) {
+      const st = it.st;
+      if (st.waiting < 1 && !it.crowded) continue;
+      // 缩小时只为带气泡的站与选中站画环，避免全网密布圆环
+      if (view.scale < 12 && !it.badge && !it.sel) continue;
+      const rr0 = it.r + 6.2, cnt = Math.round(st.waiting);
+      const col = it.crowded || cnt >= WAIT_HIGH ? '#e2473c' : waitColor(cnt);
+      ctx.beginPath(); ctx.arc(it.q.x, it.q.y, rr0, 0, Math.PI * 2); ctx.lineWidth = 2.2; ctx.strokeStyle = 'rgba(104,126,150,.30)'; ctx.stroke();
+      if (st.waiting >= 1) {
+        const frac = clamp(st.waiting / WAIT_RING_FULL, 0.06, 1);
+        ctx.beginPath(); ctx.arc(it.q.x, it.q.y, rr0, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac); ctx.lineWidth = 2.5; ctx.strokeStyle = col; ctx.stroke();
+      }
+      if (it.crowded) {
+        const pulse = 0.5 + 0.5 * Math.sin(now / 260 + (it.s.name.length % 4));
+        ctx.beginPath(); ctx.arc(it.q.x, it.q.y, rr0 + 3.4, 0, Math.PI * 2); ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(226,71,60,' + (0.2 + 0.32 * pulse) + ')'; ctx.stroke();
+      }
     }
 
     // 6) 在建目标站：进度环 + 流动虚环 + 百分比
@@ -402,23 +436,44 @@
     // 7) 列车
     drawTrains();
 
-    // 8) 站名标签 + 线路色点
+    // 8) 站名标签 + 线路色点 + 候车人数气泡
     const occupied = [];
     const showAll = labelList.length <= 30 || view.scale >= 30;
-    labelList.sort((a, b) => (b.sel ? 9 : 0) + (b.hub ? 4 : b.inter ? 2 : 0) + b.s.weight - ((a.sel ? 9 : 0) + (a.hub ? 4 : a.inter ? 2 : 0) + a.s.weight));
+    labelList.sort((a, b) => ((b.sel ? 9 : 0) + (b.badge ? 6 : 0) + (b.crowded ? 5 : 0) + (b.hub ? 4 : b.inter ? 2 : 0) + b.s.weight)
+      - ((a.sel ? 9 : 0) + (a.badge ? 6 : 0) + (a.crowded ? 5 : 0) + (a.hub ? 4 : a.inter ? 2 : 0) + a.s.weight));
+    const chipFont = '800 10px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
     for (const it of labelList) {
-      if (!showAll && !it.hub && !it.inter && it.s.weight < 1.8 && !it.sel) continue;
+      if (!showAll && !it.hub && !it.inter && !it.badge && it.s.weight < 1.8 && !it.sel) continue;
       const fs = it.hub ? 13 : it.inter ? 12 : 11;
-      ctx.font = (it.hub || it.inter ? '800 ' : '600 ') + fs + 'px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+      const nameFont = (it.hub || it.inter ? '800 ' : '600 ') + fs + 'px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+      ctx.font = nameFont;
       const text = it.s.name; const tw = ctx.measureText(text).width + 8;
+      const count = it.badge ? Math.max(0, Math.round(it.st.waiting)) : -1;
+      const countTxt = count >= 0 ? (count === 0 ? '0' : count >= 10000 ? (count / 10000).toFixed(1) + '万' : count + '人') : '';
+      let chipW = 0;
+      if (count >= 0) { ctx.font = chipFont; chipW = Math.max(19, ctx.measureText(countTxt).width + 11); ctx.font = nameFont; }
       const bx = it.q.x + it.r + 5, by = it.q.y - 8;
-      if (bx + tw > W - 4 || by > H - 4) continue;
       const dots = (it.liveLines.length > 1 || it.hub) ? it.liveLines.length : 0;
-      const box = { x: bx, y: by, w: tw, h: 15 + (dots ? 7 : 0) };
+      const fullW = tw + (chipW ? chipW + 3 : 0);
+      if (bx + fullW > W - 4 || by > H - 4) continue;
+      const box = { x: bx, y: by, w: fullW, h: 15 + (dots ? 7 : 0) };
       if (!it.sel && occupied.some(o => !(box.x + box.w < o.x || box.x > o.x + o.w || box.y + box.h < o.y || box.y > o.y + o.h))) continue;
       occupied.push(box);
+      ctx.font = nameFont;
       ctx.lineWidth = 3.6; ctx.strokeStyle = 'rgba(252,250,244,.95)'; ctx.strokeText(text, bx + 2, by + 8);
       ctx.fillStyle = it.sel ? '#1c56d8' : '#26384d'; ctx.fillText(text, bx + 2, by + 8);
+      if (count >= 0) {
+        const cx = bx + tw + 2, cy = by + 0.3, ch = 14.4;
+        const col = it.crowded ? '#e2473c' : waitColor(count);
+        rr(ctx, cx, cy, chipW, ch, 7.2);
+        if (it.crowded) { ctx.fillStyle = col; ctx.fill(); }
+        else {
+          ctx.fillStyle = 'rgba(255,255,255,.96)'; ctx.fill();
+          ctx.lineWidth = 1.15; ctx.strokeStyle = col; ctx.stroke();
+        }
+        ctx.font = chipFont; ctx.fillStyle = it.crowded ? '#fff' : col;
+        ctx.textAlign = 'center'; ctx.fillText(countTxt, cx + chipW / 2, cy + ch / 2 + 0.6); ctx.textAlign = 'left';
+      }
       if (dots) {
         let dx = bx + 4;
         for (const lid of it.liveLines) {
@@ -846,6 +901,7 @@
     let h = '<div class="sheet-sub">常规</div>';
     h += '<div class="card"><button class="set-row" data-act="toggle-report"><div class="set-main"><b>每日日报 · ' + (s.dailyReport ? '已开启' : '已关闭') + '</b><small>' + (s.dailyReport ? '每日 06:00 弹出运营日报' : '点击重新开启日报') + '</small></div><span class="switch ' + (s.dailyReport ? 'on' : '') + '"></span></button></div>';
     h += '<div class="card"><button class="set-row" data-act="toggle-old"><div class="set-main"><b>老玩家模式 · ' + (s.oldPlayer ? '已开启' : '已关闭') + '</b><small>跳过引导 · 线路与车型不限任务 · 开线自动配车 · 点击' + (s.oldPlayer ? '关闭' : '开启') + '</small></div><span class="switch ' + (s.oldPlayer ? 'on' : '') + '"></span></button></div>';
+    h += '<div class="card"><button class="set-row" data-act="toggle-wait"><div class="set-main"><b>站点候车标识 · ' + (s.waitBadge !== false ? '已开启' : '已关闭') + '</b><small>站名右侧气泡显示候车人数（满 400 人转橙、满 900 人转红）· 站外圆环显示积压程度</small></div><span class="switch ' + (s.waitBadge !== false ? 'on' : '') + '"></span></button></div>';
     h += '<div class="card"><button class="set-row" data-act="toggle-tracks"><div class="set-main"><b>曲目开关 · ' + s.tracks.filter(Boolean).length + '/6 开</b><small>展开 · 逐首开关</small></div><span class="arrow">' + (ui.settingsTracksOpen ? '⌃' : '›') + '</span></button>';
     if (ui.settingsTracksOpen) { h += '<div class="settings-tracks"><div class="chips">'; for (let i = 0; i < 6; i++) h += '<button class="chip sm ' + (s.tracks[i] ? 'on' : '') + '" data-act="toggle-track" data-id="' + i + '">曲目 ' + (i + 1) + '</button>'; h += '</div><div class="meta" style="margin-top:6px">原生合成的 6 段轻音乐，无外部音频文件。</div></div>'; }
     h += '</div>';
@@ -1004,6 +1060,7 @@
       }
       case 'toggle-report': sim.settings.dailyReport = !sim.settings.dailyReport; sim.save(); renderSheet(); break;
       case 'toggle-old': sim.settings.oldPlayer = !sim.settings.oldPlayer; sim.save(); renderSheet(); if (sim.settings.oldPlayer) toast('老玩家模式已开启：开线自动配车、车型全解锁'); break;
+      case 'toggle-wait': sim.settings.waitBadge = sim.settings.waitBadge === false; sim.save(); renderSheet(); toast(sim.settings.waitBadge ? '已显示站点候车标识' : '已隐藏站点候车标识'); break;
       case 'toggle-tracks': ui.settingsTracksOpen = !ui.settingsTracksOpen; renderSheet(); break;
       case 'toggle-track': { const i = Number(id); sim.settings.tracks[i] = !sim.settings.tracks[i]; sim.save(); syncAudio(); renderSheet(); break; }
       case 'open-save': openSheet('save'); break;
