@@ -352,6 +352,70 @@
     }
   }
 
+  /* ---- 真实地图底图：高德在线瓦片（路网 style=8 / 卫星 style=6）；离线或加载失败自动回退标准底图 ---- */
+  const MAP_W = 102.5, MAP_H = 111.0, MAP_LNG0 = 114.05, MAP_LAT0 = 22.60; // 与 ST 坐标同一线性投影：1° 经度=102.5 km，1° 纬度=111 km
+  const TILES = { cache: new Map(), failed: 0, ok: 0 };
+  function mercXf(lng, z) { return (lng + 180) / 360 * 256 * Math.pow(2, z); }
+  function mercYf(lat, z) { const s = Math.sin(lat * Math.PI / 180); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * 256 * Math.pow(2, z); }
+  function invMercLat(py, z) { const n = Math.PI - 2 * Math.PI * py / (256 * Math.pow(2, z)); return 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n))); }
+  function tileURL(mode, z, x, y) {
+    const s = 1 + ((x * 7 + y * 13 + z) & 3);
+    return mode === 'sat'
+      ? 'https://webst0' + s + '.is.autonavi.com/appmaptile?style=6&x=' + x + '&y=' + y + '&z=' + z
+      : 'https://webrd0' + s + '.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x=' + x + '&y=' + y + '&z=' + z;
+  }
+  function getTile(mode, z, x, y) {
+    const key = mode + z + '/' + x + '/' + y;
+    const hit = TILES.cache.get(key);
+    if (hit !== undefined) return hit;
+    const img = new Image(); img.decoding = 'async'; img.referrerPolicy = 'no-referrer';
+    TILES.cache.set(key, null);
+    img.onload = () => { TILES.ok++; TILES.cache.set(key, img); trimTiles(); };
+    img.onerror = () => { TILES.failed++; TILES.cache.set(key, false); };
+    img.src = tileURL(mode, z, x, y);
+    return null;
+  }
+  function trimTiles() {
+    if (TILES.cache.size <= 260) return;
+    let evict = TILES.cache.size - 220;
+    for (const [k, v] of TILES.cache) { if (v) { TILES.cache.delete(k); if (--evict <= 0) break; } }
+  }
+  function drawBaseTiles() {
+    const mode = sim.settings.mapBase || 'std';
+    if (mode !== 'road' && mode !== 'sat') return false;
+    if (TILES.failed > 24 && TILES.ok === 0) return false; // 完全连不上瓦片服务：回退标准底图
+    const scale = view.scale;
+    const wL = view.cx - (W / 2) / scale, wR = view.cx + (W / 2) / scale;
+    const wT = view.cy - (H / 2 + view.shiftY) / scale, wB = view.cy + (H / 2 - view.shiftY) / scale;
+    const lngL = MAP_LNG0 + wL / MAP_W, lngR = MAP_LNG0 + wR / MAP_W;
+    const latT = MAP_LAT0 - wT / MAP_H, latB = MAP_LAT0 - wB / MAP_H;
+    const zz = clamp(Math.round(Math.log2(144.5 * scale)), 8, 17), n2 = Math.pow(2, zz);
+    const x0 = Math.floor(mercXf(lngL, zz) / 256), x1 = Math.floor(mercXf(lngR, zz) / 256);
+    const y0 = Math.floor(mercYf(latT, zz) / 256), y1 = Math.floor(mercYf(latB, zz) / 256);
+    const px2screen = (mx, my) => {
+      const lng = mx / (256 * n2) * 360 - 180; const lat = invMercLat(my, zz);
+      return sxy((lng - MAP_LNG0) * MAP_W, -(lat - MAP_LAT0) * MAP_H);
+    };
+    let drawn = 0;
+    for (let tx = x0; tx <= x1; tx++) {
+      for (let ty = y0; ty <= y1; ty++) {
+        const img = getTile(mode, zz, tx, ty);
+        if (!img) continue;
+        const a = px2screen(tx * 256, ty * 256), b = px2screen((tx + 1) * 256, (ty + 1) * 256);
+        ctx.drawImage(img, a.x, a.y, (b.x - a.x) + 0.8, (b.y - a.y) + 0.8);
+        drawn++;
+      }
+    }
+    if (!drawn) return false;
+    // 卫星影像盖一层淡冷色罩、路网轻蒙白，保证线路与站名对比度
+    ctx.fillStyle = mode === 'sat' ? 'rgba(233,241,250,.22)' : 'rgba(248,251,254,.08)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.save(); ctx.font = '600 9px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+    ctx.fillStyle = 'rgba(70,92,118,.66)'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillText('底图 © 高德地图', 8, H - 6); ctx.restore();
+    return true;
+  }
+
   function draw() {
     const TAU = Math.PI * 2;
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
@@ -368,10 +432,13 @@
     rg.addColorStop(0, 'rgba(255,255,255,.95)'); rg.addColorStop(0.55, 'rgba(255,255,255,0)'); rg.addColorStop(1, 'rgba(180,203,228,.32)');
     ctx.fillStyle = rg; ctx.fillRect(0, 0, W, H);
     ctx.beginPath();
-    for (let y = 14, row = 0; y < H; y += 24, row++) {
-      for (let x = 12 + ((row % 2) * 12); x < W; x += 24) ctx.rect(x, y, 1.5, 1.5);
+    const tiled = drawBaseTiles();
+    if (!tiled) {
+      for (let y = 14, row = 0; y < H; y += 24, row++) {
+        for (let x = 12 + ((row % 2) * 12); x < W; x += 24) ctx.rect(x, y, 1.5, 1.5);
+      }
+      ctx.fillStyle = 'rgba(116, 142, 172, .16)'; ctx.fill();
     }
-    ctx.fillStyle = 'rgba(116, 142, 172, .16)'; ctx.fill();
 
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
 
@@ -1117,6 +1184,10 @@
     h += '<div class="card"><button class="set-row" data-act="toggle-report"><div class="set-main"><b>每日日报 · ' + (s.dailyReport ? '已开启' : '已关闭') + '</b><small>' + (s.dailyReport ? '每日 06:00 弹出运营日报' : '点击重新开启日报') + '</small></div><span class="switch ' + (s.dailyReport ? 'on' : '') + '"></span></button></div>';
     h += '<div class="card"><button class="set-row" data-act="toggle-old"><div class="set-main"><b>老玩家模式 · ' + (s.oldPlayer ? '已开启' : '已关闭') + '</b><small>跳过引导 · 线路与车型不限任务 · 开线自动配车 · 点击' + (s.oldPlayer ? '关闭' : '开启') + '</small></div><span class="switch ' + (s.oldPlayer ? 'on' : '') + '"></span></button></div>';
     h += '<div class="card"><button class="set-row" data-act="toggle-wait"><div class="set-main"><b>站点候车标识 · ' + (s.waitBadge !== false ? '已开启' : '已关闭') + '</b><small>站名右侧气泡显示候车人数（满 400 人转橙、满 900 人转红）· 站外圆环显示积压程度</small></div><span class="switch ' + (s.waitBadge !== false ? 'on' : '') + '"></span></button></div>';
+    const mb = s.mapBase || 'road';
+    const mbName = { std: '标准图', road: '真实路网', sat: '卫星影像' }[mb] || '真实路网';
+    h += '<div class="card"><div class="set-main" style="padding:9px 12px 2px"><b>地图底图 · ' + mbName + '</b><small>真实路网 / 卫星影像为在线瓦片（高德地图），无网络时自动回退标准底图</small></div>' +
+      '<div class="chips" style="padding:2px 12px 10px">' + [['std', '标准图'], ['road', '真实路网'], ['sat', '卫星影像']].map(x => '<button class="chip sm ' + (mb === x[0] ? 'on' : '') + '" data-act="set-mapbase" data-id="' + x[0] + '">' + x[1] + '</button>').join('') + '</div></div>';
     h += '<div class="card"><button class="set-row" data-act="toggle-tracks"><div class="set-main"><b>曲目开关 · ' + s.tracks.filter(Boolean).length + '/6 开</b><small>展开 · 逐首开关</small></div><span class="arrow">' + (ui.settingsTracksOpen ? '⌃' : '›') + '</span></button>';
     if (ui.settingsTracksOpen) { h += '<div class="settings-tracks"><div class="chips">'; for (let i = 0; i < 6; i++) h += '<button class="chip sm ' + (s.tracks[i] ? 'on' : '') + '" data-act="toggle-track" data-id="' + i + '">曲目 ' + (i + 1) + '</button>'; h += '</div><div class="meta" style="margin-top:6px">原生合成的 6 段轻音乐，无外部音频文件。</div></div>'; }
     h += '</div>';
@@ -1278,6 +1349,11 @@
       case 'toggle-old': sim.settings.oldPlayer = !sim.settings.oldPlayer; sim.save(); renderSheet(); if (sim.settings.oldPlayer) toast('老玩家模式已开启：开线自动配车、车型全解锁'); break;
       case 'toggle-wait': sim.settings.waitBadge = sim.settings.waitBadge === false; sim.save(); renderSheet(); toast(sim.settings.waitBadge ? '已显示站点候车标识' : '已隐藏站点候车标识'); break;
       case 'toggle-tracks': ui.settingsTracksOpen = !ui.settingsTracksOpen; renderSheet(); break;
+      case 'set-mapbase': {
+        sim.settings.mapBase = (id === 'std' || id === 'sat') ? id : 'road'; sim.save(); renderSheet();
+        toast(sim.settings.mapBase === 'std' ? '已切换标准底图' : (sim.settings.mapBase === 'sat' ? '已切换卫星影像底图' : '已切换真实路网底图'));
+        break;
+      }
       case 'toggle-track': { const i = Number(id); sim.settings.tracks[i] = !sim.settings.tracks[i]; sim.save(); syncAudio(); renderSheet(); break; }
       case 'open-save': openSheet('save'); break;
       case 'open-settings': openSheet('settings'); break;
