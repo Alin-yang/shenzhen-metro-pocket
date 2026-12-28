@@ -2003,7 +2003,7 @@
     openSheet(tab);
   });
   $('settingsBtn').addEventListener('click', () => { if (ui.sheet === 'settings') closeSheet(); else openSheet('settings'); });
-  $('speedBtn').addEventListener('click', () => { const arr = [1, 2, 4, 8, 16, 32, 64]; sim.speed = arr[(arr.indexOf(sim.speed) + 1) % arr.length]; const mins = Math.max(1, Math.round(365 * (86400 / D.PARAMS.timeScale) / 60 / sim.speed)); toast('速度 ' + sim.speed + 'x（2026 全年约 ' + mins + ' 分钟）', 1200); updateHud(true); });
+  $('speedBtn').addEventListener('click', () => { const arr = [1, 2, 4, 8, 16, 32, 64, 128]; sim.speed = arr[(arr.indexOf(sim.speed) + 1) % arr.length]; const mins = Math.max(1, Math.round(365 * (86400 / D.PARAMS.timeScale) / 60 / sim.speed)); toast('速度 ' + sim.speed + 'x（2026 全年约 ' + mins + ' 分钟）', 1200); updateHud(true); });
   $('muteBtn').addEventListener('click', () => { AudioBox.unlock(); if (ui.sheet === 'music') closeSheet(); else openSheet('music'); });
   $('fitBtn').addEventListener('click', () => { fitView(false); });
   $('zoomIn').addEventListener('click', () => zoomAt(W / 2, H / 2, 1.25));

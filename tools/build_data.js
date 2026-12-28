@@ -162,7 +162,7 @@ TASKS.forEach(t => { if (!t.segs.length) throw new Error('no segs for ' + t.id);
 const PARAMS = {
   initialCash: 6000000,
   fareScale: 1,                // 票价系数固定为 1：严格按深圳地铁现行里程分段票价结算（2 元起步，4/12/24 公里分段进位）
-  timeScale: 288,           // 1x：现实 1 秒 = 游戏 288 秒（1 个游戏日 = 5 分钟，节奏更从容）
+  timeScale: 96,            // 1x：现实 1 秒 = 游戏 96 秒（1 个游戏日 = 15 分钟，列车运行与进站动画更从容）
   dayStartSec: 21600,          // 06:00
   startYear: 2026,             // 第 1 天 = 2026-01-01，按自然年模拟（2026 年 365 天）
   baseDemand: 20000,           // 每权重单位日客流：全网满负荷（17 线、约 680 列）标定约 980–1000 万人次/日，对标 2026 深圳地铁日均客运量

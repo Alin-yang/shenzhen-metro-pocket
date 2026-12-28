@@ -54,7 +54,7 @@
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-28e';
+      this.build = '2026-12-28f';
       this.speed = 1; this.paused = false; this._saveBroken = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
