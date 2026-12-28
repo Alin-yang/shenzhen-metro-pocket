@@ -351,7 +351,6 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
 @media (min-width: 561px) {
   body { padding: 0; }
 }
-
 </style>
 </head>
 <body>
@@ -441,7 +440,6 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   root.MetroData = MetroData;
   if (typeof module !== 'undefined' && module.exports) module.exports = MetroData;
 })(typeof window !== 'undefined' ? window : globalThis);
-
 </script>
 <script>
 /* 口袋地铁 · 深圳 —— 纯逻辑仿真引擎（无 DOM，可在 Node 中运行） */
@@ -1373,7 +1371,6 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   root.MetroSim = MetroSim;
   if (typeof module !== 'undefined' && module.exports) module.exports = MetroSim;
 })(typeof window !== 'undefined' ? window : globalThis);
-
 </script>
 <script>
 /* 口袋地铁 · 深圳 —— 界面与交互层 */
@@ -2758,7 +2755,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       if (pending.length > 3) h += '<div class="bchip more">+' + (pending.length - 3) + ' 个新站待通车</div>';
       building.slice(0, 3).forEach(s => {
         const L = sim.line(s.line); const p = Math.round(clamp(s.progress || 0, 0, 1) * 100);
-        h += '<div class="bchip"><span class="bdot" style="background:' + L.color + '"></span><span class="btxt">' + L.name + ' ' + s.a + '—' + s.b + '</span><b>' + p + '%</b><i class="bbar"><em style="width:' + p + '%;background:' + L.color + '"></em></i></div>';
+        h += '<div class="bchip"><span class="bdot" style="background:' + L.color + '"></span><span class="btxt">' + L.name + ' ' + s.a + '—' + s.b + '</span><b class="live-pct" data-live-seg="' + s.id + '">' + p + '%</b><i class="bbar"><em class="live-fill" data-live-seg="' + s.id + '" style="width:' + p + '%;background:' + L.color + '"></em></i></div>';
       });
       if (building.length > 3) h += '<div class="bchip more">+' + (building.length - 3) + ' 段在建</div>';
       el.innerHTML = h;
@@ -2822,7 +2819,6 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   // 首次进入：若完全没有运行中的交路，提示玩家点罗湖
   if (!sim.routes.length) { ui.selStation = '罗湖'; }
 })();
-
 </script>
 </body>
 </html>

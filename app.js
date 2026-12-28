@@ -1380,7 +1380,7 @@
       if (pending.length > 3) h += '<div class="bchip more">+' + (pending.length - 3) + ' 个新站待通车</div>';
       building.slice(0, 3).forEach(s => {
         const L = sim.line(s.line); const p = Math.round(clamp(s.progress || 0, 0, 1) * 100);
-        h += '<div class="bchip"><span class="bdot" style="background:' + L.color + '"></span><span class="btxt">' + L.name + ' ' + s.a + '—' + s.b + '</span><b>' + p + '%</b><i class="bbar"><em style="width:' + p + '%;background:' + L.color + '"></em></i></div>';
+        h += '<div class="bchip"><span class="bdot" style="background:' + L.color + '"></span><span class="btxt">' + L.name + ' ' + s.a + '—' + s.b + '</span><b class="live-pct" data-live-seg="' + s.id + '">' + p + '%</b><i class="bbar"><em class="live-fill" data-live-seg="' + s.id + '" style="width:' + p + '%;background:' + L.color + '"></em></i></div>';
       });
       if (building.length > 3) h += '<div class="bchip more">+' + (building.length - 3) + ' 段在建</div>';
       el.innerHTML = h;
