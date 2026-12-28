@@ -1547,7 +1547,20 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   const canvas = $('map'), ctx = canvas.getContext('2d'), stage = $('mapWrap');
   let W = 0, H = 0, DPR = 1;
   const ST = {};
-  D.STATIONS_LIST.forEach(s => { ST[s.name] = { x: (s.lng - 114.05) * 102.5, y: -(s.lat - 22.60) * 111.0 }; });
+  /* ---- WGS-84（OSM 轨道/站点坐标）→ GCJ-02（高德地图瓦片坐标）：叠加层与高德底图同坐标系，消除约 500 m 偏移 ---- */
+  function outOfChina(lng, lat) { return lng < 72.004 || lng > 137.8347 || lat < 0.8293 || lat > 55.8271; }
+  function _tLat(x, y) { let r = -100 + 2 * x + 3 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * Math.sqrt(Math.abs(x)); r += (20 * Math.sin(6 * x * Math.PI) + 20 * Math.sin(2 * x * Math.PI)) * 2 / 3; r += (20 * Math.sin(y * Math.PI) + 40 * Math.sin(y / 3 * Math.PI)) * 2 / 3; r += (160 * Math.sin(y / 12 * Math.PI) + 320 * Math.sin(y * Math.PI / 30)) * 2 / 3; return r; }
+  function _tLng(x, y) { let r = 300 + x + 2 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * Math.sqrt(Math.abs(x)); r += (20 * Math.sin(6 * x * Math.PI) + 20 * Math.sin(2 * x * Math.PI)) * 2 / 3; r += (20 * Math.sin(x * Math.PI) + 40 * Math.sin(x / 3 * Math.PI)) * 2 / 3; r += (150 * Math.sin(x / 12 * Math.PI) + 300 * Math.sin(x / 30 * Math.PI)) * 2 / 3; return r; }
+  function wgs2gcj(lng, lat) {
+    if (outOfChina(lng, lat)) return [lng, lat];
+    const a = 6378245.0, ee = 0.00669342162296594323;
+    let dLat = _tLat(lng - 105.0, lat - 35.0), dLng = _tLng(lng - 105.0, lat - 35.0);
+    const radLat = lat / 180.0 * Math.PI; let magic = Math.sin(radLat); magic = 1 - ee * magic * magic; const sm = Math.sqrt(magic);
+    dLat = (dLat * 180.0) / ((a * (1 - ee)) / (magic * sm) * Math.PI);
+    dLng = (dLng * 180.0) / (a / sm * Math.cos(radLat) * Math.PI);
+    return [lng + dLng, lat + dLat];
+  }
+  D.STATIONS_LIST.forEach(s => { const g = wgs2gcj(s.lng, s.lat); ST[s.name] = { x: (g[0] - 114.05) * 102.5, y: -(g[1] - 22.60) * 111.0 }; });
   const view = { cx: 0, cy: 0, scale: 18, inited: false, shiftY: 0, shiftTarget: 0 };
   let minScale = 6;
 
@@ -1634,7 +1647,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       for (let i = 0; i < geo.length; i++) {
         const f = geo[i];
         for (let k = 0; k < f.length; k += 2) {
-          const x = (f[k] - GEO_LNG0) * GEO_KX, y = -(f[k + 1] - GEO_LAT0) * GEO_KY;
+          const g = wgs2gcj(f[k], f[k + 1]); const x = (g[0] - GEO_LNG0) * GEO_KX, y = -(g[1] - GEO_LAT0) * GEO_KY;
           if (k === 0 && raw.length) { const pr = raw[raw.length - 1]; if (Math.hypot(x - pr.x, y - pr.y) < 0.03) continue; }
           raw.push({ x, y });
         }
