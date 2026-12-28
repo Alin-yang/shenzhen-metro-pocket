@@ -2,6 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const OFFICIAL = require('./official_lines.js');
+const GEO_SHAPES = (() => { try { return require('./geo_shapes.json'); } catch (e) { return null; } })();
 const old = require('../data.js');
 const OLD = {};
 (old.STATIONS_LIST || old.STATIONS.list).forEach(s => { OLD[s.name] = { lat: s.lat, lng: s.lng, weight: s.weight, type: s.type }; });
@@ -85,6 +86,12 @@ for (const def of OFFICIAL) {
   // 校正尾差
   const sum = segKm.reduce((a, b) => a + b, 0);
   segKm[segKm.length - 1] = Math.round((segKm[segKm.length - 1] + realKm - sum) * 100) / 100;
+  // 有 OSM 真实线形时：区间里程改用真实轨迹长度，并保留线形矢量
+  const geoL = GEO_SHAPES && GEO_SHAPES.lines[def.id];
+  if (geoL && geoL.segs && geoL.segs.length === segKm.length) {
+    for (let i = 0; i < segKm.length; i++) { const f = geoL.segs[i]; let s = 0; for (let k = 0; k + 3 < f.length; k += 2) s += haversine([f[k + 1], f[k]], [f[k + 3], f[k + 2]]); segKm[i] = Math.round(s * 100) / 100; }
+  }
+  const kmTrue = segKm.reduce((a, b) => a + b, 0);
 
   names.forEach((n, i) => {
     if (!stMap[n]) {
@@ -96,10 +103,14 @@ for (const def of OFFICIAL) {
   lines.push({
     id: def.id, no: def.no, name: def.name, nick: def.nick,
     color: def.color, colorName: def.colorName, vmax: def.vmax, consist: def.consist,
-    km: realKm, stations: names, segKm,
+    km: Math.round(kmTrue * 100) / 100, stations: names, segKm,
+    geo: geoL ? geoL.segs : null,
     op: def.op ? { out: def.op.out.map(toSec), in: def.op.in.map(toSec) } : null,
   });
 }
+
+// OSM 真实站点坐标修正（站点圆点落在真实轨道旁）
+if (GEO_SHAPES && GEO_SHAPES.stations) { for (const n in GEO_SHAPES.stations) { if (stMap[n]) { stMap[n].lat = GEO_SHAPES.stations[n][0]; stMap[n].lng = GEO_SHAPES.stations[n][1]; } } }
 
 // 换乘站权重抬升
 for (const n in stMap) {

@@ -5,7 +5,7 @@
   const $ = id => document.getElementById(id);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   let sim = new MetroSim();
-  window.__metro = { get sim() { return sim; } };
+  window.__metro = { get sim() { return sim; }, get view() { return view; } };
 
   const AUTO = 'pmetro.save.v1', BACKUP = 'pmetro.save.backup';
   const LS = {
@@ -123,6 +123,111 @@
   }
   const lineCache = {};
   function lineGeom(id) { if (lineCache[id]) return lineCache[id]; const L = sim.line(id); lineCache[id] = L.stations.map(n => ST[n]); return lineCache[id]; }
+
+  /* ---- 真实线形几何：data.js 的 LINE.geo（每区间 lng/lat 扁平点列）→ 世界坐标（km）平滑曲线 + 弧长表 ---- */
+  const GEO = {};
+  const GEO_KX = 102.5, GEO_KY = 111.0, GEO_LNG0 = 114.05, GEO_LAT0 = 22.60;
+  function chaikin(pts, iters) {
+    let P = pts;
+    for (let it = 0; it < iters; it++) {
+      if (P.length < 3) break;
+      const Q = [P[0]]; const n = P.length;
+      for (let i = 0; i < n - 1; i++) {
+        const a = P[i], b = P[i + 1];
+        Q.push({ x: a.x * 0.75 + b.x * 0.25, y: a.y * 0.75 + b.y * 0.25 });
+        Q.push({ x: a.x * 0.25 + b.x * 0.75, y: a.y * 0.25 + b.y * 0.75 });
+      }
+      Q.push(P[n - 1]); P = Q;
+    }
+    return P;
+  }
+  function projectPolyline(pts, cum, target, minArc) {
+    let best = { dist: 1e18, arc: 0 };
+    let start = 0;
+    if (minArc > 0) { let lo = 0, hi = pts.length - 1; while (lo < hi - 1) { const m = (lo + hi) >> 1; if (cum[m] <= minArc) lo = m; else hi = m; } start = lo; }
+    for (let i = start; i + 1 < pts.length; i++) {
+      const a = pts[i], b = pts[i + 1];
+      const dx = b.x - a.x, dy = b.y - a.y; const L2 = dx * dx + dy * dy;
+      let t = L2 > 0 ? ((target.x - a.x) * dx + (target.y - a.y) * dy) / L2 : 0; t = clamp(t, 0, 1);
+      const d = Math.hypot(a.x + dx * t - target.x, a.y + dy * t - target.y);
+      if (d < best.dist) best = { dist: d, arc: cum[i] + (cum[i + 1] - cum[i]) * t };
+    }
+    return best;
+  }
+  function finishGeo(pts, stops) {
+    const cum = [0];
+    for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+    const total = cum[cum.length - 1] || 1e-6;
+    const stopArc = []; let minArc = 0;
+    for (let i = 0; i < stops.length; i++) {
+      const pj = projectPolyline(pts, cum, stops[i], Math.max(0, minArc - 0.35));
+      let arc = pj.arc;
+      if (i > 0 && arc < stopArc[i - 1] + 0.02) arc = stopArc[i - 1] + 0.02; // 保证站序单调
+      arc = Math.min(total, arc); stopArc.push(arc); minArc = Math.max(minArc, arc);
+    }
+    stopArc[0] = Math.max(0, Math.min(stopArc[0], 0.05)); // 首站对齐线路起点附近
+    stopArc[stopArc.length - 1] = Math.max(stopArc[stopArc.length - 1], total - 0.05);
+    return { pts, cum, total, stopArc, n: pts.length };
+  }
+  function buildGeo(id) {
+    const L = sim.line(id);
+    const stops = L.stations.map(n => ST[n]);
+    const geo = L.geo;
+    if (geo && geo.length === L.stations.length - 1) {
+      const raw = [];
+      for (let i = 0; i < geo.length; i++) {
+        const f = geo[i];
+        for (let k = 0; k < f.length; k += 2) {
+          const x = (f[k] - GEO_LNG0) * GEO_KX, y = -(f[k + 1] - GEO_LAT0) * GEO_KY;
+          if (k === 0 && raw.length) { const pr = raw[raw.length - 1]; if (Math.hypot(x - pr.x, y - pr.y) < 0.03) continue; }
+          raw.push({ x, y });
+        }
+      }
+      if (raw.length >= 2) return finishGeo(chaikin(chaikin(raw, 2)), stops);
+    }
+    // 无真实线形：退化为站点直线
+    return finishGeo(stops.map(p => ({ x: p.x, y: p.y })), stops);
+  }
+  function geoOf(id) { return GEO[id] || (GEO[id] = buildGeo(id)); }
+  function geoPoint(gL, arc) {
+    arc = clamp(arc, 0, gL.total);
+    let lo = 0, hi = gL.cum.length - 1;
+    while (lo < hi - 1) { const m = (lo + hi) >> 1; if (gL.cum[m] <= arc) lo = m; else hi = m; }
+    const a = gL.pts[lo], b = gL.pts[lo + 1] || a;
+    const seg = Math.max(1e-9, gL.cum[lo + 1] - gL.cum[lo]); const t = clamp((arc - gL.cum[lo]) / seg, 0, 1);
+    let tx = b.x - a.x, ty = b.y - a.y; const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
+    return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, tx, ty, arc };
+  }
+  function arcAtStop(gL, p) {
+    const n = gL.stopArc.length;
+    if (p <= 0) return gL.stopArc[0];
+    if (p >= n - 1) return gL.stopArc[n - 1];
+    const i = Math.floor(p), f = p - i;
+    return gL.stopArc[i] + (gL.stopArc[i + 1] - gL.stopArc[i]) * f;
+  }
+  // 沿曲线 [arcA, arcB] 追加路径到 Path2D/ctx（面板/轨道通用）；step 为弧长抽稀步长（km）
+  function traceGeo(c, gL, arcA, arcB, step) {
+    if (arcB < arcA) { const t = arcA; arcA = arcB; arcB = t; }
+    const p0 = geoPoint(gL, arcA); const s0 = sxy(p0.x, p0.y);
+    c.moveTo(s0.x, s0.y);
+    const st = Math.max(0.006, step || 0.85 / view.scale);
+    let arc = arcA + st;
+    while (arc < arcB - st * 0.4) {
+      const p = geoPoint(gL, arc); const s = sxy(p.x, p.y); c.lineTo(s.x, s.y); arc += st;
+    }
+    const pe = geoPoint(gL, arcB); const se = sxy(pe.x, pe.y); c.lineTo(se.x, se.y);
+  }
+  // 区间屏幕外裁剪（按世界坐标粗筛）
+  function segOffscreen(gL, i) {
+    const a = gL.stopArc[i], b = gL.stopArc[i + 1], m = 1.2;
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    // 取区间内若干采样点求包围盒（按弧长步长 0.4km）
+    const n = Math.max(2, Math.ceil((b - a) / 0.4));
+    for (let k = 0; k <= n; k++) { const p = geoPoint(gL, a + (b - a) * k / n); if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x; if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y; }
+    const lo = sxy(x0 - m, y0 - m), hi = sxy(x1 + m, y1 + m);
+    return hi.x < -40 || lo.x > W + 40 || hi.y < -40 || lo.y > H + 40;
+  }
+  if (window.__metro) { window.__metro.geoOf = geoOf; window.__metro.geoPoint = geoPoint; window.__metro.arcAtStop = arcAtStop; window.__metro.sxy = sxy; }
   function hex2rgb(h) { h = String(h).replace('#', ''); if (h.length === 3) h = h.split('').map(c => c + c).join(''); return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)]; }
   function darken(h, f) { const c = hex2rgb(h); return 'rgb(' + c.map(v => Math.round(v * (1 - f))).join(',') + ')'; }
   function rgba(h, a) { const c = hex2rgb(h); return 'rgba(' + c.join(',') + ',' + a + ')'; }
@@ -204,11 +309,13 @@
 
   // 终点折返几何：P0 旧轨停靠位 → P1 站后回转 → P2 新轨停靠位（二次贝塞尔，切线自然掉头）
   function turnGeom(r, terminal, len) {
-    const L = sim.line(r.lineId); const rs = railScale();
-    const nb = terminal === r.toIdx ? terminal - 1 : terminal + 1;
-    const Q = sxy(ST[L.stations[terminal]].x, ST[L.stations[terminal]].y);
-    const N = sxy(ST[L.stations[nb]].x, ST[L.stations[nb]].y);
-    let dx = Q.x - N.x, dy = Q.y - N.y; const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
+    const gL = geoOf(r.lineId); const rs = railScale();
+    const atEnd = terminal === r.toIdx;
+    const pT = geoPoint(gL, gL.stopArc[terminal]);
+    const Q = sxy(pT.x, pT.y);
+    // 端点处轨道切线：终点沿切线向外，起点逆切线向外
+    let dx = pT.tx, dy = pT.ty; if (!atEnd) { dx = -dx; dy = -dy; }
+    const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
     const nx = -dy, ny = dx, off = 2.3 * rs;
     const maxPark = 7.6 * clamp(view.scale / 24, 0.85, 1.25) + len / 2 - 2;
     const p0 = { x: Q.x - dx * maxPark + nx * off, y: Q.y - dy * maxPark + ny * off };
@@ -308,44 +415,31 @@
           ctx.restore();
           continue;
         }
-        const i0 = Math.floor(p), i1 = Math.min(r.toIdx, i0 + 1), fr = p - i0;
-        const A = ST[L.stations[i0]], B = ST[L.stations[i1]];
-        const q = sxy(A.x + (B.x - A.x) * fr, A.y + (B.y - A.y) * fr);
-        if (q.x < -40 || q.x > W + 40 || q.y < -40 || q.y > H + 40) continue;
-        // 朝向：区间内取当前段方向；终点取折返切线（按行车方向翻转），修复零向量导致水平横车的 bug
-        let ang, segPx;
-        if (i1 > i0) {
-          const qa = sxy(A.x, A.y), qb = sxy(B.x, B.y);
-          let dx = qb.x - qa.x, dy = qb.y - qa.y;
-          if (t.dir < 0) { dx = -dx; dy = -dy; }
-          ang = Math.atan2(dy, dx); segPx = Math.hypot(dx, dy) || 1;
-        } else {
-          const nb = i0 === r.toIdx ? r.toIdx - 1 : r.fromIdx + 1;
-          const lo = Math.min(i0, nb), hi = Math.max(i0, nb);
-          const qa = sxy(ST[L.stations[lo]].x, ST[L.stations[lo]].y);
-          const qb = sxy(ST[L.stations[hi]].x, ST[L.stations[hi]].y);
-          let dx = qb.x - qa.x, dy = qb.y - qa.y;
-          if (t.dir < 0) { dx = -dx; dy = -dy; }
-          ang = Math.atan2(dy, dx); segPx = Math.hypot(dx, dy) || 1;
-        }
+        // 沿真实线形曲线定位：回退像素换算为弧长，取回退点处的切线方向
+        const gL2 = geoOf(r.lineId);
+        const baseArc = arcAtStop(gL2, p);
+        const q0 = geoPoint(gL2, baseArc); const qS = sxy(q0.x, q0.y);
+        if (qS.x < -40 || qS.x > W + 40 || qS.y < -40 || qS.y > H + 40) continue;
         const atStation = Math.abs(p - Math.round(p)) < 0.003;
         const maxPark = 7.6 * clamp(view.scale / 24, 0.85, 1.25) + capLen / 2 - 2;
         let backPx = 0;
         if (t.state === 'dwell') backPx = maxPark;
         else {
-          if (t.parkFrom != null) {
-            let traveled;
-            if (atStation) traveled = 0;
-            else if (t.dir === 1) traveled = (i0 === t.parkFrom) ? fr * segPx : 1e9;
-            else traveled = (i1 === t.parkFrom) ? (1 - fr) * segPx : 1e9;
-            if (traveled > maxPark) t.parkFrom = null;
-            else backPx = Math.max(backPx, clamp(maxPark - traveled, 0, maxPark));
-          }
           const nxt = t.dir === 1 ? Math.min(r.toIdx, Math.floor(p + 1e-6) + 1) : Math.max(r.fromIdx, Math.ceil(p - 1e-6) - 1);
           const isStop = nxt === r.fromIdx || nxt === r.toIdx || (r._stopSet && r._stopSet.has(nxt));
-          if (isStop) { const remaining = Math.abs(nxt - p) * segPx; backPx = Math.max(backPx, clamp(maxPark - remaining, 0, maxPark)); }
+          if (isStop) {
+            const remaining = Math.abs(arcAtStop(gL2, nxt) - baseArc) * view.scale;
+            backPx = Math.max(0, clamp(maxPark - remaining, 0, maxPark));
+            if (remaining > maxPark) t.parkFrom = null;
+          } else t.parkFrom = null;
         }
-        ctx.save(); ctx.translate(q.x, q.y); ctx.rotate(ang); ctx.translate(-backPx, off);
+        const backKm = backPx / view.scale;
+        const centerArc = baseArc - (t.dir === 1 ? backKm : -backKm);
+        const cp = geoPoint(gL2, centerArc);
+        const offKm = off / view.scale;
+        const sC = sxy(cp.x + (-cp.ty) * offKm, cp.y + cp.tx * offKm);
+        let ang = Math.atan2(cp.ty, cp.tx); if (t.dir < 0) ang += Math.PI;
+        ctx.save(); ctx.translate(sC.x, sC.y); ctx.rotate(ang);
         drawTrainBody(capLen, capH, L.color);
         ctx.restore();
       }
@@ -442,68 +536,73 @@
 
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
 
-    // 1) 规划线：只在「建设」面板打开时淡淡显示，平时隐藏不挡视线
+    // 1) 规划线：只在「建设」面板打开时淡淡显示，平时隐藏不挡视线（沿真实线形曲线）
     const showPlan = ui.sheet === 'build';
     if (showPlan) {
-      ctx.save(); ctx.lineCap = 'round'; ctx.setLineDash([4, 7]); ctx.lineWidth = 1.25;
+      ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.setLineDash([4, 7]); ctx.lineWidth = 1.25;
       for (const L of D.LINES) {
-        const pts = lineGeom(L.id); ctx.strokeStyle = rgba(L.color, 0.34);
+        const gL = geoOf(L.id); ctx.strokeStyle = rgba(L.color, 0.34);
         ctx.beginPath(); let any = false;
         for (let i = 0; i < L.segKm.length; i++) {
           const seg = sim.segs[L.id + ':' + i]; if (seg.built || seg.building) continue;
-          const a = sxy(pts[i].x, pts[i].y), b = sxy(pts[i + 1].x, pts[i + 1].y); if (offscreen(a, b)) continue;
-          ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); any = true;
+          if (segOffscreen(gL, i)) continue;
+          traceGeo(ctx, gL, gL.stopArc[i], gL.stopArc[i + 1], Math.max(0.02, 1.4 / view.scale)); any = true;
         }
         if (any) ctx.stroke();
       }
       ctx.restore();
     }
 
-    // 2) 已建线路：按连续折线整体描边（弯折处不错位）；双轨 = 粗色轨 + 中心白缝
-    const RUNS = [];
-    for (const L of D.LINES) {
-      const pts = lineGeom(L.id); let cur = null;
-      for (let i = 0; i < L.segKm.length; i++) {
-        const seg = sim.segs[L.id + ':' + i];
-        if (seg.built) {
-          const a = sxy(pts[i].x, pts[i].y), b = sxy(pts[i + 1].x, pts[i + 1].y);
-          if (!cur) { cur = [a]; RUNS.push({ L, pts: cur }); }
-          cur.push(b);
-        } else cur = null;
+    // 2) 已建线路：沿真实线形曲线描边；双轨 = 粗色轨 + 中心白缝
+    {
+      const STEP = Math.max(0.012, 0.85 / view.scale);
+      const drawParts = [];
+      for (const L of D.LINES) {
+        const gL = geoOf(L.id); const path = new Path2D(); let any = false;
+        for (let i = 0; i < L.segKm.length; i++) {
+          const seg = sim.segs[L.id + ':' + i]; if (!seg.built) continue;
+          if (segOffscreen(gL, i)) continue;
+          traceGeo(path, gL, gL.stopArc[i], gL.stopArc[i + 1], STEP); any = true;
+        }
+        if (any) drawParts.push({ path, color: L.color });
       }
-    }
-    if (RUNS.length) {
-      ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-      ctx.beginPath();
-      for (const r of RUNS) { ctx.moveTo(r.pts[0].x, r.pts[0].y); for (let k = 1; k < r.pts.length; k++) ctx.lineTo(r.pts[k].x, r.pts[k].y); }
-      ctx.strokeStyle = 'rgba(34, 58, 88, .10)'; ctx.lineWidth = 11.4 * rs; ctx.stroke();
-      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 9.4 * rs; ctx.stroke();
-      for (const r of RUNS) {
-        ctx.beginPath(); ctx.moveTo(r.pts[0].x, r.pts[0].y); for (let k = 1; k < r.pts.length; k++) ctx.lineTo(r.pts[k].x, r.pts[k].y);
-        ctx.strokeStyle = r.L.color; ctx.lineWidth = 7.6 * rs; ctx.stroke();
-        ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.lineWidth = 1.6 * rs; ctx.stroke();
+      if (drawParts.length) {
+        ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        for (const p of drawParts) { ctx.strokeStyle = 'rgba(34, 58, 88, .10)'; ctx.lineWidth = 11.4 * rs; ctx.stroke(p.path); }
+        for (const p of drawParts) { ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 9.4 * rs; ctx.stroke(p.path); }
+        for (const p of drawParts) {
+          ctx.strokeStyle = p.color; ctx.lineWidth = 7.6 * rs; ctx.stroke(p.path);
+          ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.lineWidth = 1.6 * rs; ctx.stroke(p.path);
+        }
+        ctx.restore();
       }
-      ctx.restore();
     }
 
-    // 3) 在建区间：橙色双虚轨 + 已建进度 + 施工头 + 目标站进度环
+    // 3) 在建区间：沿真实线形画橙色双虚轨 + 已建进度 + 施工头 + 目标站进度环
     const targets = {};
     for (const id in sim.segs) {
       const s = sim.segs[id]; if (!s.building) continue;
-      const L = sim.line(s.line); const pts = lineGeom(s.line); const i = s.i;
-      const a0 = sxy(pts[i].x, pts[i].y), b0 = sxy(pts[i + 1].x, pts[i + 1].y);
+      const L = sim.line(s.line); const gL = geoOf(s.line); const i = s.i;
       const aBuilt = sim.stations[s.a].built, bBuilt = sim.stations[s.b].built;
-      const start = (aBuilt || !bBuilt) ? a0 : b0; const end = (aBuilt || !bBuilt) ? b0 : a0;
-      const tgt = (aBuilt || !bBuilt) ? s.b : s.a;
+      const fromA = (aBuilt || !bBuilt);
+      const tgt = fromA ? s.b : s.a;
       const pr = clamp(s.progress || 0, 0, 1);
-      ctx.setLineDash([]); ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 9.4 * rs;
-      ctx.beginPath(); ctx.moveTo(start.x, start.y); ctx.lineTo(end.x, end.y); ctx.stroke();
-      strokeRail(start, end, '#f39a1e', rs, [6.5, 5.5], -((now / 36) % 12));
+      const arcS = fromA ? gL.stopArc[i] : gL.stopArc[i + 1];
+      const arcE = fromA ? gL.stopArc[i + 1] : gL.stopArc[i];
+      const arcP = arcS + (arcE - arcS) * pr;
+      const STEP = Math.max(0.012, 0.85 / view.scale);
+      const full = new Path2D(); traceGeo(full, gL, arcS, arcE, STEP);
+      ctx.setLineDash([]); ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 9.4 * rs; ctx.stroke(full);
+      ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.strokeStyle = '#f39a1e'; ctx.lineWidth = 7.6 * rs; ctx.setLineDash([6.5, 5.5]); ctx.lineDashOffset = -((now / 36) % 12); ctx.stroke(full);
+      ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.lineWidth = 1.6 * rs; ctx.stroke(full);
+      ctx.restore();
       if (pr > 0.003) {
-        const mid = { x: start.x + (end.x - start.x) * pr, y: start.y + (end.y - start.y) * pr };
-        ctx.setLineDash([]); ctx.strokeStyle = 'rgba(255,255,255,.92)'; ctx.lineWidth = 9.2 * rs;
-        ctx.beginPath(); ctx.moveTo(start.x, start.y); ctx.lineTo(mid.x, mid.y); ctx.stroke();
-        strokeRail(start, mid, L.color, rs, null, 0);
+        const part = new Path2D(); traceGeo(part, gL, arcS, arcP, STEP);
+        ctx.setLineDash([]); ctx.strokeStyle = 'rgba(255,255,255,.92)'; ctx.lineWidth = 9.2 * rs; ctx.stroke(part);
+        ctx.strokeStyle = L.color; ctx.lineWidth = 7.6 * rs; ctx.stroke(part);
+        ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.lineWidth = 1.6 * rs; ctx.stroke(part);
+        const pp = geoPoint(gL, arcP); const mid = sxy(pp.x, pp.y);
         const pulse = 0.5 + 0.5 * Math.sin(now / 180);
         ctx.beginPath(); ctx.arc(mid.x, mid.y, 8.5 + pulse * 4.5, 0, TAU); ctx.fillStyle = 'rgba(243,154,30,' + (0.14 + pulse * 0.14) + ')'; ctx.fill();
         ctx.beginPath(); ctx.arc(mid.x, mid.y, 5.4, 0, TAU); ctx.fillStyle = '#fff'; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#f39a1e'; ctx.stroke();
@@ -1194,7 +1293,7 @@
     h += '<div class="sheet-sub">数据与存档</div>';
     h += '<div class="card"><button class="set-row" data-act="open-save"><div class="set-main"><b>存档与备份</b><small>恢复 · 导出 · 导入</small></div><span class="arrow">›</span></button></div>';
     h += '<div class="card"><button class="set-row" data-act="restart"><div class="set-main"><b>重新开始</b><small>清空并重新开始</small></div><span class="arrow">›</span></button></div>';
-    h += '<div class="sheet-sub">关于</div><div class="card"><div class="about-card"><div class="about-logo">口</div><div><b>口袋地铁 · 深圳</b><small>灵感来源：《口袋高铁》（人工智能Ding）· 深圳地铁真实线网 17 条线 432 站<br>构建 ' + sim.build + ' · 存档 v1</small></div></div></div>';
+    h += '<div class="sheet-sub">关于</div><div class="card"><div class="about-card"><div class="about-logo">口</div><div><b>口袋地铁 · 深圳</b><small>灵感来源：《口袋高铁》（人工智能Ding）· 深圳地铁真实线网 17 条线 432 站<br>线路线形 © OpenStreetMap contributors (ODbL) · 底图瓦片 © 高德地图<br>构建 ' + sim.build + ' · 存档 v1</small></div></div></div>';
     h += '<button class="btn block ghost" data-act="close-sheet" style="margin-top:6px">返回</button>';
     return h;
   }
