@@ -54,7 +54,7 @@
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-28c';
+      this.build = '2026-12-28d';
       this.speed = 1; this.paused = false; this._saveBroken = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
@@ -83,7 +83,7 @@
       this.stations = {};
       for (const n in DEF) {
         const d = DEF[n];
-        this.stations[n] = { built: false, platforms: P.initPlatforms[d.tier], waiting: 0, groups: {}, dests: [], served: 0, generated: 0, denied: 0, dayGen: 0, dayServed: 0, expanded: 0 };
+        this.stations[n] = { built: false, platforms: P.initPlatforms[d.tier], waiting: 0, groups: {}, gkm: {}, dests: [], served: 0, generated: 0, denied: 0, dayGen: 0, dayServed: 0, expanded: 0 };
       }
       this.segs = {};
       for (const id in SEGDEF) {
@@ -93,6 +93,7 @@
       this.tasks = { done: [], current: D.TASKS[0].id };
       this.today = this._blankToday();
       this.history = []; this.cumulative = 0; this.hourly = new Array(24).fill(0);
+      this.yearStats = this._blankYear(P.startYear || 2026); this.lastAnnual = null;
       this.counters = { route: 1, train: 1 };
       this.settings = { dailyReport: true, oldPlayer: false, muted: false, waitBadge: true, mapBase: 'road', tracks: [true, false, false, false, false, false] };
       this.lastReport = null; this._satT = -1;
@@ -108,6 +109,9 @@
 
     _blankToday() {
       return { day: this.day, boarded: 0, alighted: 0, revenue: 0, cost: 0, transferred: 0, denied: 0, generated: 0, subsidy: 0, invest: 0, crowbad: 0, maxCrowd: 0 };
+    }
+    _blankYear(year) {
+      return { year: year, days: 0, boarded: 0, alighted: 0, generated: 0, denied: 0, revenue: 0, cost: 0, subsidy: 0, invest: 0, satSum: 0, peakBoard: 0, peakDay: 0, peakDate: '' };
     }
 
     /* ---------------- 基础查询 ---------------- */
@@ -126,6 +130,14 @@
     // 运营日时刻（秒）：04:00 前算作运营日的 24:xx，用于跨零点比较末班经过时刻
     serviceSec() { const c = this.clockSec(); return c < 14400 ? c + 86400 : c; }
     clockString() { const s = Math.floor(this.clockSec()); return String(Math.floor(s / 3600)).padStart(2, '0') + ':' + String(Math.floor(s % 3600 / 60)).padStart(2, '0'); }
+    /* 日历：第 1 天 = 2026-01-01（赛历按公历，2026 年共 365 天） */
+    dateParts(day) {
+      const t = Date.UTC(P.startYear || 2026, 0, 1) + (Math.max(1, Math.floor(day || 1)) - 1) * 86400000;
+      const d = new Date(t);
+      return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), wd: d.getUTCDay() };
+    }
+    dateString(day) { const p = this.dateParts(day); return p.y + '-' + String(p.m).padStart(2, '0') + '-' + String(p.d).padStart(2, '0'); }
+    dateLabel(day) { const p = this.dateParts(day); return this.dateString(day) + ' 周' + ['日', '一', '二', '三', '四', '五', '六'][p.wd]; }
     hhmm(sec) { sec = ((sec % 86400) + 86400) % 86400; return String(Math.floor(sec / 3600)).padStart(2, '0') + ':' + String(Math.floor(sec % 3600 / 60)).padStart(2, '0'); }
     /* 运营时间：各线按深圳地铁工作日首末班（data.js 的 op，out = 首站→末站方向，in = 末站→首站方向） */
     lineOp(lineId, dir) {
@@ -224,14 +236,15 @@
         if (!served.stops[names[oi]]) {
           // 未通车/无交路停靠：清空候车与去向，不参与客流
           st.dests = []; st._wHour = -1; st._shares = null; st._originF = 1;
-          st.waiting = 0; st.groups = {};
+          st.waiting = 0; st.groups = {}; st.gkm = {};
           continue;
         }
         st.dests = this._computeDests(oi, net);
         st._wHour = -1; st._shares = null; st._originF = 1;
         const valid = {}; st.dests.forEach(d => { valid[d.name] = 1; });
         let sum = 0;
-        for (const k in st.groups) { if (valid[k]) sum += st.groups[k]; else delete st.groups[k]; }
+        for (const k in st.groups) { if (valid[k]) sum += st.groups[k]; else { delete st.groups[k]; if (st.gkm) delete st.gkm[k]; } }
+        if (st.gkm) for (const k in st.gkm) if (!valid[k] || !st.groups[k]) delete st.gkm[k];
         st.waiting = sum;
       }
       this._shareHour = -1;
@@ -786,15 +799,15 @@
         const st = this.stations[n];
         const hasGroups = st.groups && Object.keys(st.groups).length > 0;
         if (!(st.waiting > 0) && !hasGroups) continue;
-        if (noneActive || st._closeAt == null || svc > st._closeAt || svc < st._openAt) { st.waiting = 0; st.groups = {}; continue; }
-        if (!hasGroups) { st.waiting = 0; continue; }
+        if (noneActive || st._closeAt == null || svc > st._closeAt || svc < st._openAt) { st.waiting = 0; st.groups = {}; st.gkm = {}; continue; }
+        if (!hasGroups) { st.waiting = 0; st.gkm = {}; continue; }
         let changed = false;
         for (const dest in st.groups) {
           const entry = st.dests.find(d => d.name === dest);
-          if (!entry) { delete st.groups[dest]; changed = true; continue; }
+          if (!entry) { delete st.groups[dest]; if (st.gkm) delete st.gkm[dest]; changed = true; continue; }
           const w = st._byDir && st._byDir[entry._line + '|' + entry._dir];
           // 该方向末班已过，或该线路当天已无任何在途/待发列车：乘客不再等待
-          if ((w && svc > w.last) || !activeLine[entry._line]) { delete st.groups[dest]; changed = true; }
+          if ((w && svc > w.last) || !activeLine[entry._line]) { delete st.groups[dest]; if (st.gkm) delete st.gkm[dest]; changed = true; }
         }
         if (changed) {
           let sum = 0; for (const k in st.groups) sum += st.groups[k];
@@ -877,12 +890,13 @@
       }
     }
     _alightAt(t, route, stationName) {
-      const model = MODEL[route.modelId]; const st = this.stations[stationName]; let al = 0, load = 0;
+      const st = this.stations[stationName]; let al = 0, load = 0;
       for (const key in t.onboard) {
         const g = t.onboard[key];
         if (g.alightAt === stationName) {
           if (g.dest === stationName) {
-            const rev = D.fare(g.km) * (P.fareScale || 1) * model.coef * g.count;
+            // 严格按深圳地铁现行里程分段票价结算（不加综合系数/车型系数）
+            const rev = D.fare(g.km) * g.count;
             this.cash += rev; this.today.revenue += rev; route.rev += rev; this.today.alighted += g.count;
           } else {
             const entry = st.dests.find(d => d.name === g.dest);
@@ -890,7 +904,10 @@
             const svc = this.serviceSec();
             // 若换乘方向末班已过 / 站已收车：乘客不会滞留，直接出站离开
             if (entry && (!w || svc <= w.last)) {
-              st.groups[g.dest] = (st.groups[g.dest] || 0) + g.count; st.waiting += g.count; this.today.transferred += g.count;
+              st.groups[g.dest] = (st.groups[g.dest] || 0) + g.count;
+              if (!st.gkm) st.gkm = {};
+              st.gkm[g.dest] = (st.gkm[g.dest] || 0) + (g.km || 0) * g.count; // 换乘连续里程：带上前一程已乘里程
+              st.waiting += g.count; this.today.transferred += g.count;
             }
           }
           delete t.onboard[key]; al += g.count;
@@ -914,11 +931,16 @@
         const alightIdx = L.stations.indexOf(alightName);
         if (!route._stopSet.has(alightIdx)) continue;
         const take = Math.min(count, space); if (take <= 0) break;
-        st.groups[dest] -= take; if (st.groups[dest] < 1e-6) delete st.groups[dest];
+        // 换乘连续计费：记录每位乘客在本站之前已乘坐的里程（同一去向取平均）
+        const avgKm = (st.gkm && st.gkm[dest]) ? st.gkm[dest] / Math.max(1e-9, count) : 0;
+        st.groups[dest] -= take;
+        if (st.gkm && st.gkm[dest] != null) st.gkm[dest] -= avgKm * take;
+        if (st.groups[dest] < 1e-6) { delete st.groups[dest]; if (st.gkm) delete st.gkm[dest]; }
         st.waiting = Math.max(0, st.waiting - take); st.served += take; st.dayServed += take;
         const key = alightName + '|' + dest;
-        const g = t.onboard[key] || (t.onboard[key] = { dest, alightAt: alightName, count: 0, km });
-        g.count += take; g.km = km;
+        const g = t.onboard[key] || (t.onboard[key] = { dest, alightAt: alightName, count: 0, km: 0 });
+        g.km = ((g.km || 0) * g.count + (avgKm + km) * take) / (g.count + take);
+        g.count += take;
         space -= take; boarded += take;
         this.today.boarded += take; route.boarded += take;
       }
@@ -999,15 +1021,28 @@
       this.history.push(summary); if (this.history.length > 90) this.history.shift();
       this.cumulative += summary.boarded;
       this.lastReport = summary;
+      // 年度累计（2026-01-01 起；跨年后自动生成上一年度报告并开启新年度累计）
+      const y = this.dateParts(summary.day).y;
+      if (!this.yearStats || this.yearStats.year !== y) this.yearStats = this._blankYear(y);
+      const ys = this.yearStats;
+      ys.days++; ys.boarded += summary.boarded; ys.alighted += summary.alighted; ys.revenue += summary.revenue; ys.cost += summary.cost;
+      ys.subsidy += summary.subsidy; ys.invest += summary.invest; ys.denied += summary.denied; ys.satSum += summary.sat;
+      if (summary.boarded > ys.peakBoard) { ys.peakBoard = summary.boarded; ys.peakDay = summary.day; ys.peakDate = this.dateString(summary.day); }
+      const nextY = this.dateParts(summary.day + 1).y;
+      if (nextY !== y) {
+        this.lastAnnual = Object.assign({}, ys, { avgSat: ys.days ? ys.satSum / ys.days : 0, endCash: Math.round(this.cash), endStations: this._builtList.length, endLines: this.routes.length, endTasks: this.tasks.done.length });
+        this.yearStats = this._blankYear(nextY);
+      }
       this.day++;
       this.today = this._blankToday(); this.today.day = this.day;
-      for (const n of this._builtList) { const st = this.stations[n]; st.waiting = 0; st.groups = {}; st.dayGen = 0; st.dayServed = 0; }
+      for (const n of this._builtList) { const st = this.stations[n]; st.waiting = 0; st.groups = {}; st.gkm = {}; st.dayGen = 0; st.dayServed = 0; }
       for (const r of this.routes) { r.departCount = Math.round(r.departCount * 0.5); r.lateCount = Math.round(r.lateCount * 0.5); r.lastDepart = { '1': -1e9, '-1': -1e9 }; }
       this.hourly = new Array(24).fill(0);
       if (this.settings.oldPlayer) { try { const plan = this.computeAutoPlan(); if (plan.totalDeficit || (plan.headwayChanges && plan.headwayChanges.length)) this.applyAutoPlan(plan); } catch (e) {} }
       this._saveStore();
     }
     consumeReport() { const r = this.lastReport; this.lastReport = null; return r; }
+    consumeAnnual() { const a = this.lastAnnual; this.lastAnnual = null; return a; }
 
     /* ---------------- 统计辅助 ---------------- */
     metrics() {
@@ -1062,7 +1097,7 @@
     /* ---------------- 存档 ---------------- */
     serialize() {
       const st = {};
-      for (const n in this.stations) { const x = this.stations[n]; st[n] = { built: x.built, platforms: x.platforms, waiting: x.waiting, groups: x.groups, served: x.served, generated: x.generated, denied: x.denied, dayGen: x.dayGen, dayServed: x.dayServed, expanded: x.expanded }; }
+      for (const n in this.stations) { const x = this.stations[n]; st[n] = { built: x.built, platforms: x.platforms, waiting: x.waiting, groups: x.groups, gkm: x.gkm || {}, served: x.served, generated: x.generated, denied: x.denied, dayGen: x.dayGen, dayServed: x.dayServed, expanded: x.expanded }; }
       const sg = {};
       for (const id in this.segs) { const x = this.segs[id]; sg[id] = { built: x.built, building: x.building, progress: x.progress, grade: x.grade, buildDur: x.buildDur, limit: x.limit, closed: x.closed }; }
       return JSON.stringify({
@@ -1073,7 +1108,7 @@
           routes: this.routes.map(r => ({ id: r.id, lineId: r.lineId, fromIdx: r.fromIdx, toIdx: r.toIdx, modelId: r.modelId, consist: r.consist, headway: r.headway, service: r.service, first: r.first, last: r.last, trains: r.trains, departCount: r.departCount, lateCount: r.lateCount, lastDepart: r.lastDepart, boarded: r.boarded, rev: r.rev, createdDay: r.createdDay, benchmark: r.benchmark })),
           trains: this.trains.map(t => ({ id: t.id, routeId: t.routeId, modelId: t.modelId, consist: t.consist, capacity: t.capacity, cur: t.cur, toIdx: t.toIdx, dir: t.dir, state: t.state, timer: t.timer, progress: t.progress, segId: t.segId, runTime: t.runTime, onboard: t.onboard, load: t.load })),
           stations: st, segs: sg, tasks: this.tasks, today: this.today, history: this.history,
-          cumulative: this.cumulative, counters: this.counters, settings: this.settings, hourly: this.hourly,
+          cumulative: this.cumulative, counters: this.counters, settings: this.settings, hourly: this.hourly, yearStats: this.yearStats,
         },
       });
     }
@@ -1163,12 +1198,13 @@
       // ---- 站点 ----
       this.stations = {};
       for (const n in DEF) {
-        const base = { built: false, platforms: P.initPlatforms[DEF[n].tier], waiting: 0, groups: {}, dests: [], served: 0, generated: 0, denied: 0, dayGen: 0, dayServed: 0, expanded: 0 };
+        const base = { built: false, platforms: P.initPlatforms[DEF[n].tier], waiting: 0, groups: {}, gkm: {}, dests: [], served: 0, generated: 0, denied: 0, dayGen: 0, dayServed: 0, expanded: 0 };
         const sv = (s.stations && typeof s.stations === 'object' && s.stations[n]) || {};
         base.built = !!sv.built;
         base.platforms = Math.max(1, Math.min(P.maxPlatforms[DEF[n].tier], int(sv.platforms, base.platforms)));
         base.waiting = Math.max(0, num(sv.waiting, 0));
         if (sv.groups && typeof sv.groups === 'object') { for (const k in sv.groups) { const v = num(sv.groups[k], 0); if (v > 0) base.groups[k] = v; } }
+        if (sv.gkm && typeof sv.gkm === 'object') { for (const k in sv.gkm) { if (base.groups[k]) { const v = num(sv.gkm[k], 0); if (v >= 0) base.gkm[k] = v; } } }
         base.served = Math.max(0, num(sv.served, 0)); base.generated = Math.max(0, num(sv.generated, 0));
         base.denied = Math.max(0, num(sv.denied, 0)); base.dayGen = Math.max(0, num(sv.dayGen, 0)); base.dayServed = Math.max(0, num(sv.dayServed, 0)); base.expanded = Math.max(0, int(sv.expanded, 0));
         this.stations[n] = base;
@@ -1206,6 +1242,11 @@
       if (s.today && typeof s.today === 'object') { for (const k in this.today) { const v = s.today[k]; if (typeof v === 'number' && isFinite(v)) this.today[k] = Math.max(0, v); } }
       this.history = Array.isArray(s.history) ? s.history.filter(x => x && typeof x === 'object' && isFinite(x.day)).slice(-90) : [];
       this.cumulative = Math.max(0, num(s.cumulative, 0));
+      this.yearStats = this._blankYear(this.dateParts(this.day).y);
+      if (s.yearStats && typeof s.yearStats === 'object' && s.yearStats.year === this.yearStats.year) {
+        for (const k of ['days', 'boarded', 'alighted', 'generated', 'denied', 'revenue', 'cost', 'subsidy', 'invest', 'satSum', 'peakBoard', 'peakDay']) this.yearStats[k] = Math.max(0, num(s.yearStats[k], 0));
+        this.yearStats.peakDate = typeof s.yearStats.peakDate === 'string' ? s.yearStats.peakDate : '';
+      }
       this.hourly = (Array.isArray(s.hourly) && s.hourly.length === 24) ? s.hourly.map(v => Math.max(0, num(v, 0))) : new Array(24).fill(0);
       this.counters = { route: Math.max(1, int(s.counters && s.counters.route, 1)), train: Math.max(1, int(s.counters && s.counters.train, 1)) };
       for (const r of this.routes) { const m = /^R(\d+)$/.exec(r.id); if (m) this.counters.route = Math.max(this.counters.route, Number(m[1]) + 1); }

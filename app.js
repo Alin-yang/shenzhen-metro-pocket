@@ -1248,7 +1248,7 @@
         '<div class="m-name">' + m.name + '</div><div class="m-meta">' + m.ref + '</div>' +
         '<div class="m-meta">' + m.vmax + ' km/h · ' + cars + ' 节 · ' + cap + ' 人</div>' +
         '<div class="m-meta">舒适度：' + m.comfortWord + '</div>' +
-        '<div class="m-price">' + money(price) + ' · 票价系数 ' + m.coef.toFixed(2) + '</div>' +
+        '<div class="m-price">' + money(price) + ' / 列 · ' + m.tag + '</div>' +
         (unlocked ? '' : '<span class="m-lock pill off">' + (m.unlockTask || '') + ' 解锁</span>') +
         '</button>';
     }
@@ -1327,13 +1327,19 @@
     const m = sim.metrics();
     const generated = sim.today.generated || 0, alighted = sim.today.alighted || 0;
     const served = generated > 0 ? alighted / generated : 1;
-    let h = '<div class="sheet-sub">第 ' + m.day + ' 天 · ' + m.clock + ' · 资金 ' + money(m.cash) + '</div>';
+    let h = '<div class="sheet-sub">' + sim.dateLabel(m.day) + ' · 第 ' + m.day + ' 天 · ' + m.clock + ' · 资金 ' + money(m.cash) + '</div>';
     h += '<div class="stat4"><div class="kpi"><span>客运量</span><b>' + fm(m.pax) + ' 人</b></div><div class="kpi"><span>票款</span><b class="blue">+¥' + fm(sim.today.revenue) + '</b></div>' +
       '<div class="kpi"><span>结余</span><b class="' + (m.profit >= 0 ? 'green' : 'red') + '">' + (m.profit >= 0 ? '+' : '-') + '¥' + fm(Math.abs(m.profit)) + '</b></div><div class="kpi"><span>满意度</span><b class="' + (m.sat >= 85 ? 'green' : m.sat >= 60 ? 'orange' : 'red') + '">' + Math.round(m.sat) + '%</b></div></div>';
     const avgTicket = sim.today.boarded > 0 ? sim.today.revenue / sim.today.boarded : 0;
     const pp = D.PARAMS;
     h += '<div class="card"><div class="card-row"><div class="card-name">客流口径</div><span class="pill blue">' + fm(pp.officialDailyRidership || 10000000) + ' / 日</span></div><div class="meta">按 2025 年末深圳常住人口 ' + ((pp.population || 18248500) / 10000).toFixed(2) + ' 万（实际管理人口超 ' + Math.round((pp.actualPopulation || 22000000) / 10000) + ' 万）与 2026 年深圳地铁官方日均客运量约 1000 万人次标定：全网满负荷约 980 万人次/日（含换乘，约为常住人口的 ' + Math.round(9.8e6 / (pp.population || 18248500) * 100) + '%），进站约 680 万人次/日。</div></div>';
-    h += '<div class="card"><div class="card-row"><div class="card-name">票款构成</div><span class="pill blue">人均 ¥' + avgTicket.toFixed(2) + '</span></div><div class="meta">里程票价（2 元起步）× 综合票款系数 ' + (D.PARAMS.fareScale || 1) + ' × 车型票价系数；换乘连续计费、出站一次结算。</div></div>';
+    const totalSt = D.STATIONS_LIST.length; const doneSt = sim._builtList.length;
+    const ys = sim.yearStats || { days: 0, boarded: 0, revenue: 0 };
+    const in2026 = sim.day <= 365;
+    h += '<div class="card"><div class="card-row"><div class="card-name">2026 年度进度</div><span class="pill ' + (doneSt >= totalSt ? 'on' : 'blue') + '">已通车 ' + doneSt + '/' + totalSt + ' 站</span></div>' +
+      '<div class="bar ' + (doneSt >= totalSt ? 'green' : '') + '"><i style="width:' + Math.round(clamp(doneSt / Math.max(1, totalSt), 0, 1) * 100) + '%"></i></div>' +
+      '<div class="meta" style="margin-top:6px">' + (in2026 ? sim.dateString(sim.day) + ' · 第 ' + sim.day + '/365 天' : '2026 年已结算 · 现为 ' + sim.dateString(sim.day)) + ' · 年度客运量 ' + fm(ys.boarded) + ' 人次 · 年度票款 ¥' + fm(ys.revenue) + '</div></div>';
+    h += '<div class="card"><div class="card-row"><div class="card-name">票款构成</div><span class="pill blue">人均 ¥' + avgTicket.toFixed(2) + '</span></div><div class="meta">按深圳地铁现行里程分段计价（2 元起步可乘 4 公里；4–12 公里每 1 元乘 4 公里；12–24 公里每 1 元乘 6 公里；超过 24 公里每 1 元乘 8 公里），换乘连续计费、出站一次结算；不含商务车厢加价与乘车优惠。</div></div>';
     h += '<div class="card"><div class="card-name">满意度明细</div>' +
       '<div class="kv-grid"><div class="kv"><span>运走率</span><b>' + pc(served) + ' · ' + fm(alighted) + '/' + fm(generated) + ' 人</b></div>' +
       '<div class="kv"><span>晚点率</span><b class="' + ((m.lateRate || 0) > 0.3 ? 'bad' : 'good') + '">' + pc(m.lateRate || 0) + '</b></div>' +
@@ -1374,17 +1380,14 @@
     h += '<div class="card"><button class="set-row" data-act="toggle-report"><div class="set-main"><b>每日日报 · ' + (s.dailyReport ? '已开启' : '已关闭') + '</b><small>' + (s.dailyReport ? '每日 06:00 弹出运营日报' : '点击重新开启日报') + '</small></div><span class="switch ' + (s.dailyReport ? 'on' : '') + '"></span></button></div>';
     h += '<div class="card"><button class="set-row" data-act="toggle-old"><div class="set-main"><b>老玩家模式 · ' + (s.oldPlayer ? '已开启' : '已关闭') + '</b><small>跳过引导 · 线路与车型不限任务 · 开线自动配车 · 点击' + (s.oldPlayer ? '关闭' : '开启') + '</small></div><span class="switch ' + (s.oldPlayer ? 'on' : '') + '"></span></button></div>';
     h += '<div class="card"><button class="set-row" data-act="toggle-wait"><div class="set-main"><b>站点候车标识 · ' + (s.waitBadge !== false ? '已开启' : '已关闭') + '</b><small>站名右侧气泡显示候车人数（满 400 人转橙、满 900 人转红）· 站外圆环显示积压程度</small></div><span class="switch ' + (s.waitBadge !== false ? 'on' : '') + '"></span></button></div>';
-    const mb = s.mapBase || 'road';
-    const mbName = { std: '标准图', road: '真实路网', sat: '卫星影像' }[mb] || '真实路网';
-    h += '<div class="card"><div class="set-main" style="padding:9px 12px 2px"><b>地图底图 · ' + mbName + '</b><small>真实路网 / 卫星影像为在线瓦片（高德地图），无网络时自动回退标准底图</small></div>' +
-      '<div class="chips" style="padding:2px 12px 10px">' + [['std', '标准图'], ['road', '真实路网'], ['sat', '卫星影像']].map(x => '<button class="chip sm ' + (mb === x[0] ? 'on' : '') + '" data-act="set-mapbase" data-id="' + x[0] + '">' + x[1] + '</button>').join('') + '</div></div>';
+    h += '<div class="card"><div class="set-main" style="padding:9px 12px 4px"><b>地图底图</b><small>在右下角地图工具条顶部的「路网 / 卫星 / 标准」按钮切换（真实路网与卫星影像为在线瓦片，无网络自动回退标准图）</small></div></div>';
     h += '<div class="card"><button class="set-row" data-act="toggle-tracks"><div class="set-main"><b>曲目开关 · ' + s.tracks.filter(Boolean).length + '/6 开</b><small>展开 · 逐首开关</small></div><span class="arrow">' + (ui.settingsTracksOpen ? '⌃' : '›') + '</span></button>';
     if (ui.settingsTracksOpen) { h += '<div class="settings-tracks"><div class="chips">'; for (let i = 0; i < 6; i++) h += '<button class="chip sm ' + (s.tracks[i] ? 'on' : '') + '" data-act="toggle-track" data-id="' + i + '">曲目 ' + (i + 1) + '</button>'; h += '</div><div class="meta" style="margin-top:6px">原生合成的 6 段轻音乐，无外部音频文件。</div></div>'; }
     h += '</div>';
     h += '<div class="sheet-sub">数据与存档</div>';
     h += '<div class="card"><button class="set-row" data-act="open-save"><div class="set-main"><b>存档与备份</b><small>恢复 · 导出 · 导入</small></div><span class="arrow">›</span></button></div>';
     h += '<div class="card"><button class="set-row" data-act="restart"><div class="set-main"><b>重新开始</b><small>清空并重新开始</small></div><span class="arrow">›</span></button></div>';
-    h += '<div class="sheet-sub">关于</div><div class="card"><div class="about-card"><div class="about-logo">口</div><div><b>口袋地铁 · 深圳</b><small>灵感来源：《口袋高铁》（人工智能Ding）· 深圳地铁真实线网 17 条线 432 站<br>线路线形 © OpenStreetMap contributors (ODbL) · 底图瓦片 © 高德地图<br>客流按 2025 年末常住人口 1824.85 万、2026 年官方日均客运量约 1000 万人次标定<br>构建 ' + sim.build + ' · 存档 v1</small></div></div></div>';
+    h += '<div class="sheet-sub">关于</div><div class="card"><div class="about-card"><div class="about-logo">口</div><div><b>口袋地铁 · 深圳</b><small>灵感来源：《口袋高铁》（人工智能Ding）· 深圳地铁真实线网 17 条线 432 站 · 2026-01-01 起模拟自然年<br>线路线形 © OpenStreetMap contributors (ODbL) · 底图瓦片 © 高德地图<br>深圳地铁真实里程分段票价（普通车厢）· 客流按 2025 年末常住人口 1824.85 万、2026 年官方日均客运量约 1000 万人次标定<br>构建 ' + sim.build + ' · 存档 v1</small></div></div></div>';
     h += '<button class="btn block ghost" data-act="close-sheet" style="margin-top:6px">返回</button>';
     return h;
   }
@@ -1396,7 +1399,7 @@
   function timeStr(ts) { if (!ts) return ''; const d = new Date(ts); return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
   function slotRow(label, key, canStore) {
     const s = slotInfo(key); const meta = s && s.meta;
-    let h = '<div class="card"><div class="slot-row"><div class="s-main"><b>' + label + '</b><small>' + (meta && meta.day ? '第 ' + meta.day + ' 天 · ' + (meta.clock || '') + ' · ' + money(meta.cash || 0) + ' · ' + (meta.lines || 0) + ' 线 / ' + (meta.stations || 0) + ' 站 · ' + timeStr(s.savedAt) : '空') + '</small></div><div class="s-btns">' +
+    let h = '<div class="card"><div class="slot-row"><div class="s-main"><b>' + label + '</b><small>' + (meta && meta.day ? sim.dateString(meta.day) + ' · 第 ' + meta.day + ' 天 · ' + (meta.clock || '') + ' · ' + money(meta.cash || 0) + ' · ' + (meta.lines || 0) + ' 线 / ' + (meta.stations || 0) + ' 站 · ' + timeStr(s.savedAt) : '空') + '</small></div><div class="s-btns">' +
       (canStore ? '<button class="btn soft small" data-act="save-store" data-slot="' + key + '">存入</button>' : '') +
       '<button class="btn small" data-act="save-load" data-slot="' + key + '" ' + (s ? '' : 'disabled') + '>读取</button>' +
       (canStore ? '<button class="btn warn small" data-act="save-del" data-slot="' + key + '" ' + (s ? '' : 'disabled') + '>删</button>' : '') +
@@ -1433,7 +1436,7 @@
     $('boardCard').innerHTML =
       '<div class="board-kicker">STATION BOARD · 本站大屏</div>' +
       '<div class="board-head"><h1>' + esc(name) + '</h1><div class="bclock">现在<b>' + sim.clockString() + '</b></div></div>' +
-      '<div class="board-sub">在途 ' + sim.trains.filter(t => t.state !== 'IDLE').length + ' 列 · 站台 ' + info.platforms + ' 座 · 待运 ' + info.waiting + ' 人 · 当日 ' + info.def.lines.map(id => sim.line(id).name).join(' / ') + serviceTag + '</div>' +
+      '<div class="board-sub">' + sim.dateString(sim.day) + ' ' + sim.clockString() + ' · 在途 ' + sim.trains.filter(t => t.state !== 'IDLE').length + ' 列 · 站台 ' + info.platforms + ' 座 · 待运 ' + info.waiting + ' 人 · 当日 ' + info.def.lines.map(id => sim.line(id).name).join(' / ') + serviceTag + '</div>' +
       legend +
       '<table class="board-table"><thead><tr><th>车次</th><th>始发站</th><th>终到站</th><th>到/开</th><th>站台</th><th>编组</th><th>状态</th></tr></thead><tbody>' +
       (rows || '<tr><td colspan="7" style="text-align:center;color:#7f92ab;padding:26px 0">暂无列车经过本站</td></tr>') +
@@ -1443,7 +1446,7 @@
     $('boardModal').hidden = false;
   }
   function showReport(r) {
-    const h = '<h3>第 ' + r.day + ' 天 运营日报</h3><div class="sub">06:00 日终结算 · 资金 ' + money(r.cash) + '</div>' +
+    const h = '<h3>' + sim.dateLabel(r.day) + ' 运营日报</h3><div class="sub">第 ' + r.day + ' 天 · 06:00 日终结算 · 资金 ' + money(r.cash) + '</div>' +
       '<div class="report-grid"><div class="r-item"><span>客运量</span><b class="blue">' + fm(r.boarded) + ' 人</b></div><div class="r-item"><span>票款</span><b class="green">+¥' + fm(r.revenue) + '</b></div>' +
       '<div class="r-item"><span>运营成本</span><b class="red">-¥' + fm(r.cost) + '</b></div><div class="r-item"><span>当日结余</span><b class="' + (r.profit >= 0 ? 'green' : 'red') + '">' + (r.profit >= 0 ? '+' : '-') + '¥' + fm(Math.abs(r.profit)) + '</b></div>' +
       '<div class="r-item"><span>满意度</span><b class="' + (r.sat >= 85 ? 'green' : r.sat >= 60 ? 'orange' : 'red') + '">' + Math.round(r.sat) + '%</b></div><div class="r-item"><span>运走率</span><b>' + pc(r.servedRate) + '</b></div>' +
@@ -1451,6 +1454,22 @@
       (r.subsidy ? '<div class="meta" style="color:#128a52">财政拨款到账：+' + money(r.subsidy) + '</div>' : '') +
       (r.invest ? '<div class="meta">当日建设与购车投入：' + money(r.invest) + '</div>' : '') +
       '<button class="btn block big" data-act="close-report" style="margin-top:14px">知道了</button>';
+    $('modalCard').innerHTML = h; $('modal').hidden = false;
+  }
+  function showAnnual(a) {
+    const y = a.year; const profit = a.revenue - a.cost;
+    const h = '<h3>' + y + ' 年度运营报告</h3><div class="sub">' + y + '-01-01 至 ' + y + '-12-31 · 共 ' + a.days + ' 天 · 已进入 ' + (y + 1) + ' 年</div>' +
+      '<div class="report-grid">' +
+      '<div class="r-item"><span>全年客运量</span><b class="blue">' + fm(a.boarded) + ' 人次</b></div>' +
+      '<div class="r-item"><span>全年票款</span><b class="green">+¥' + fm(a.revenue) + '</b></div>' +
+      '<div class="r-item"><span>运营成本</span><b class="red">-¥' + fm(a.cost) + '</b></div>' +
+      '<div class="r-item"><span>全年结余</span><b class="' + (profit >= 0 ? 'green' : 'red') + '">' + (profit >= 0 ? '+' : '-') + '¥' + fm(Math.abs(profit)) + '</b></div>' +
+      '<div class="r-item"><span>平均满意度</span><b>' + Math.round(a.avgSat) + '%</b></div>' +
+      '<div class="r-item"><span>最高单日客流</span><b>' + fm(a.peakBoard) + ' 人' + (a.peakDate ? '<small style="display:block;font-weight:600;color:#7c8b9d">' + a.peakDate + '</small>' : '') + '</b></div>' +
+      '<div class="r-item"><span>财政拨款</span><b>+¥' + fm(a.subsidy) + '</b></div>' +
+      '<div class="r-item"><span>建设购车投入</span><b>¥' + fm(a.invest) + '</b></div></div>' +
+      '<div class="meta" style="margin-top:8px">年末已通车 ' + a.endStations + ' 座车站 · 运营 ' + a.endLines + ' 条交路 · 完成任务 ' + a.endTasks + '/' + D.TASKS.length + ' · 年末资金 ' + money(a.endCash) + '</div>' +
+      '<button class="btn block big" data-act="close-report" style="margin-top:14px">继续经营 ' + (y + 1) + ' 年</button>';
     $('modalCard').innerHTML = h; $('modal').hidden = false;
   }
 
@@ -1541,11 +1560,7 @@
       case 'toggle-old': sim.settings.oldPlayer = !sim.settings.oldPlayer; sim.save(); renderSheet(); if (sim.settings.oldPlayer) toast('老玩家模式已开启：开线自动配车、车型全解锁'); break;
       case 'toggle-wait': sim.settings.waitBadge = sim.settings.waitBadge === false; sim.save(); renderSheet(); toast(sim.settings.waitBadge ? '已显示站点候车标识' : '已隐藏站点候车标识'); break;
       case 'toggle-tracks': ui.settingsTracksOpen = !ui.settingsTracksOpen; renderSheet(); break;
-      case 'set-mapbase': {
-        sim.settings.mapBase = (id === 'std' || id === 'sat') ? id : 'road'; sim.save(); renderSheet();
-        toast(sim.settings.mapBase === 'std' ? '已切换标准底图' : (sim.settings.mapBase === 'sat' ? '已切换卫星影像底图' : '已切换真实路网底图'));
-        break;
-      }
+      case 'set-mapbase': setMapBase(id); break;
       case 'toggle-track': { const i = Number(id); sim.settings.tracks[i] = !sim.settings.tracks[i]; sim.save(); syncAudio(); renderSheet(); break; }
       case 'open-save': openSheet('save'); break;
       case 'open-settings': openSheet('settings'); break;
@@ -1616,6 +1631,20 @@
   $('sheetClose').addEventListener('click', closeSheet);
 
   /* ---------------- HUD / 循环 ---------------- */
+  const MAPBASE_SHORT = { std: '标准', road: '路网', sat: '卫星' };
+  let mapBaseShown = '';
+  function syncMapBaseUI() {
+    const mb = sim.settings.mapBase || 'road';
+    if (mb === mapBaseShown) return; mapBaseShown = mb;
+    const lb = $('mapBaseLabel'); if (lb) lb.textContent = MAPBASE_SHORT[mb] || '路网';
+    document.querySelectorAll('#mapBaseMenu [data-mapbase]').forEach(b => b.classList.toggle('on', b.dataset.mapbase === mb));
+  }
+  function setMapBase(mode) {
+    const mb = (mode === 'std' || mode === 'sat') ? mode : 'road';
+    if (sim.settings.mapBase === mb) { syncMapBaseUI(); return; }
+    sim.settings.mapBase = mb; sim.save(); syncMapBaseUI();
+    toast(mb === 'std' ? '已切换标准底图' : (mb === 'sat' ? '已切换卫星影像底图' : '已切换真实路网底图'), 1200);
+  }
   function uiPauses() {
     // 打开菜单 / 线路详情 / 统计等任何面板都不暂停运行；只有 HUD 暂停键能让时钟停下
     return false;
@@ -1627,15 +1656,18 @@
     $('hudCash').textContent = money(m.cash);
     $('hudSat').textContent = Math.round(m.sat) + '%';
     const satEl = $('hudSat'); satEl.className = 'sat ' + (m.sat >= 85 ? 'good' : m.sat >= 60 ? '' : 'bad');
+    $('hudDate').textContent = sim.dateString(m.day);
     $('hudClock').textContent = m.clock;
     $('speedBtn').textContent = sim.speed + 'x';
     $('speedBtn').classList.toggle('active', sim.speed > 1);
+    syncMapBaseUI();
     $('muteBtn').textContent = sim.settings.muted ? '✕' : '♪';
     $('muteBtn').classList.toggle('active', sim.settings.muted);
     const curTask = sim.tasks.current ? sim.task(sim.tasks.current) : null;
     const focus = ui.selStation && sim.stations[ui.selStation] && sim.stations[ui.selStation].built ? ui.selStation : '深圳';
-    $('tickerMain').textContent = focus + ' · 第 ' + m.day + ' 天 · 今日 ' + (sim.today.boarded / 10000).toFixed(1) + ' 万人 · 票款 ' + money(m.revenue);
-    $('tickerTask').textContent = curTask ? (curTask.id + ' ' + curTask.name + ' · ' + curTask.desc) : '任务全部完成 · 自由经营深圳地铁网';
+    $('tickerMain').textContent = focus + ' · ' + sim.dateString(m.day) + ' · 今日 ' + (sim.today.boarded / 10000).toFixed(1) + ' 万人 · 票款 ' + money(m.revenue);
+    const totalSt = D.STATIONS_LIST.length;
+    $('tickerTask').textContent = curTask ? (curTask.id + ' ' + curTask.name + ' · ' + curTask.desc) : (sim._builtList.length >= totalSt ? '2026 全网 ' + totalSt + ' 站已全部建成通车 · 自由运营至 12-31 年度结算' : '年度目标 · 已通车 ' + sim._builtList.length + '/' + totalSt + ' 站 · 建成全部 ' + D.LINES.length + ' 条线');
     $('bTasks').textContent = curTask ? (D.TASKS.indexOf(curTask) + 1) : '✓';
     $('bBuild').textContent = sim.buildableSegs().length;
     $('bRoutes').textContent = sim.routes.length;
@@ -1684,7 +1716,8 @@
     if (!pausedByUI) sim.update(dt);
     syncVis(pausedByUI ? 0 : dt);
     view.shiftY += (view.shiftTarget - view.shiftY) * Math.min(1, dt * 9);
-    const rep = sim.consumeReport(); if (rep && sim.settings.dailyReport && $('modal').hidden) { showReport(rep); }
+    if (sim.lastAnnual && $('modal').hidden) { const annual = sim.consumeAnnual(); sim.consumeReport(); showAnnual(annual); }
+    else { const rep = sim.consumeReport(); if (rep && sim.settings.dailyReport && $('modal').hidden) { showReport(rep); } }
     const tn = sim.consumeTaskNotice(); if (tn) toast('任务完成：' + tn.id + ' ' + tn.name + ' · 财政拨款 ' + money(tn.reward), 2600);
     updateHud();
     draw();
@@ -1703,11 +1736,27 @@
     openSheet(tab);
   });
   $('settingsBtn').addEventListener('click', () => { if (ui.sheet === 'settings') closeSheet(); else openSheet('settings'); });
-  $('speedBtn').addEventListener('click', () => { const arr = [1, 2, 4, 8]; sim.speed = arr[(arr.indexOf(sim.speed) + 1) % arr.length]; toast('速度 ' + sim.speed + 'x', 900); updateHud(true); });
+  $('speedBtn').addEventListener('click', () => { const arr = [1, 2, 4, 8, 16, 32]; sim.speed = arr[(arr.indexOf(sim.speed) + 1) % arr.length]; toast('速度 ' + sim.speed + 'x（2026 全年约 ' + Math.round(365 * 3 * 60 / sim.speed / 60) + ' 分钟）', 1200); updateHud(true); });
   $('muteBtn').addEventListener('click', () => { sim.settings.muted = !sim.settings.muted; sim.save(); syncAudio(); updateHud(true); });
   $('fitBtn').addEventListener('click', () => { fitView(false); });
   $('zoomIn').addEventListener('click', () => zoomAt(W / 2, H / 2, 1.25));
   $('zoomOut').addEventListener('click', () => zoomAt(W / 2, H / 2, 0.8));
+  $('mapBaseBtn').addEventListener('click', e => {
+    e.stopPropagation();
+    const menu = $('mapBaseMenu'); const open = menu.hidden;
+    menu.hidden = !open; $('mapBaseBtn').classList.toggle('open', open);
+    if (open) syncMapBaseUI();
+  });
+  $('mapBaseMenu').addEventListener('click', e => {
+    const b = e.target.closest('[data-mapbase]'); if (!b) return;
+    e.stopPropagation(); setMapBase(b.dataset.mapbase);
+    $('mapBaseMenu').hidden = true; $('mapBaseBtn').classList.remove('open');
+  });
+  document.addEventListener('pointerdown', e => {
+    const t = e.target;
+    if (t && t.closest && (t.closest('#mapTools') || t.closest('#mapBaseMenu'))) return;
+    $('mapBaseMenu').hidden = true; $('mapBaseBtn').classList.remove('open');
+  });
   $('hint').addEventListener('click', () => openDispatch('罗湖'));
   $('modalCard').addEventListener('click', e => {
     const el = e.target.closest('[data-act="close-report"]'); if (el) { $('modal').hidden = true; }
@@ -1725,6 +1774,25 @@
   try { if ('onfreeze' in document) document.addEventListener('freeze', saveNow); } catch (e) {}
   document.addEventListener('visibilitychange', function () { if (document.hidden) saveNow(); });
   setInterval(function () { if (!uiPauses()) saveNow(); }, 3000);
+
+  // 移动端（尤其 iOS Safari）防误触缩放：快速双击空白区域不触发页面放大；多指手势只用于地图内部缩放
+  let _lastTapT = 0, _lastTapX = 0, _lastTapY = 0;
+  document.addEventListener('touchend', e => {
+    const t = e.changedTouches && e.changedTouches[0]; if (!t) return;
+    const now = Date.now();
+    const el = e.target;
+    const interactive = el && el.closest && el.closest('button, a, input, textarea, select, label, [data-act], [data-tab], [role="button"]');
+    if (!interactive && e.touches.length === 0 && now - _lastTapT < 340 && Math.hypot(t.clientX - _lastTapX, t.clientY - _lastTapY) < 44) e.preventDefault();
+    _lastTapT = now; _lastTapX = t.clientX; _lastTapY = t.clientY;
+  }, { passive: false });
+  document.addEventListener('touchmove', e => {
+    if (e.touches && e.touches.length > 1 && !(e.target && e.target.id === 'map')) e.preventDefault();
+  }, { passive: false });
+  document.addEventListener('gesturestart', e => { e.preventDefault(); }, { passive: false });
+  document.addEventListener('dblclick', e => {
+    const el = e.target;
+    if (!(el && el.closest && el.closest('input, textarea, select'))) e.preventDefault();
+  }, { passive: false });
 
   /* ---------------- 启动 ---------------- */
   resize();

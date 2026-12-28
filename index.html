@@ -2,10 +2,10 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#e8f0f8">
   <title>口袋地铁 · 深圳</title>
-  <link rel="stylesheet" href="style.css?v=20261228i">
+  <link rel="stylesheet" href="style.css?v=20261228j">
 </head>
 <body>
 <div id="app">
@@ -15,7 +15,7 @@
     <div class="hud-stats">
       <div class="stat"><span class="lb">资金</span><b id="hudCash" class="cash">¥600万</b></div>
       <div class="stat"><span class="lb">满意度</span><b id="hudSat" class="sat">100%</b></div>
-      <div class="stat"><span class="lb">时间</span><b id="hudClock" class="time">06:00</b></div>
+      <div class="stat"><span class="lb" id="hudDate">2026-01-01</span><b id="hudClock" class="time">06:00</b></div>
     </div>
     <div class="hud-actions">
       <button id="speedBtn" class="h-btn" title="倍速">1x</button>
@@ -35,10 +35,19 @@
     <canvas id="map"></canvas>
     <div class="build-strip" id="buildStrip" hidden></div>
     <div class="hint" id="hint">点地图上的「罗湖」发车：选车型 → 选方向 → 发车</div>
-    <div class="tools">
+    <div class="tools" id="mapTools">
+      <button id="mapBaseBtn" class="mapbase-btn" title="切换地图底图" aria-label="切换地图底图">
+        <svg viewBox="0 0 24 24" width="15" height="15"><path d="M12 3 3 8l9 5 9-5-9-5ZM3 12l9 5 9-5M3 16l9 5 9-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span id="mapBaseLabel">路网</span>
+      </button>
       <button id="fitBtn" title="全览">⤢</button>
       <button id="zoomIn" title="放大">+</button>
       <button id="zoomOut" title="缩小">−</button>
+    </div>
+    <div class="mapbase-menu" id="mapBaseMenu" hidden>
+      <button data-mapbase="std"><i class="mb-dot" style="background:#c9d7e8"></i>标准图</button>
+      <button data-mapbase="road"><i class="mb-dot" style="background:#59b26f"></i>真实路网</button>
+      <button data-mapbase="sat"><i class="mb-dot" style="background:#3f6f8f"></i>卫星影像</button>
     </div>
   </main>
 
@@ -83,8 +92,8 @@
 
   <div class="toast" id="toast"></div>
 </div>
-<script src="data.js?v=20261228i"></script>
-<script src="sim.js?v=20261228i"></script>
-<script src="app.js?v=20261228i"></script>
+<script src="data.js?v=20261228j"></script>
+<script src="sim.js?v=20261228j"></script>
+<script src="app.js?v=20261228j"></script>
 </body>
 </html>

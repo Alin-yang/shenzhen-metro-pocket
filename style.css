@@ -19,12 +19,16 @@
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 [hidden] { display: none !important; }
-html, body { height: 100%; margin: 0; }
+html, body { height: 100%; margin: 0; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; touch-action: manipulation; overscroll-behavior: none; }
 body {
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
   color: var(--ink); background: #dbe6f1; overflow: hidden;
   -webkit-font-smoothing: antialiased;
+  -webkit-user-select: none; user-select: none;
 }
+#app, #app * { touch-action: manipulation; }
+#app #map { touch-action: none; }
+input, textarea { -webkit-user-select: text; user-select: text; touch-action: auto; }
 button, input, select, textarea { font-family: inherit; color: inherit; }
 button { cursor: pointer; border: 0; background: none; }
 h1, h2, h3, h4, p { margin: 0; }
@@ -60,8 +64,9 @@ h1, h2, h3, h4, p { margin: 0; }
 .stat .time { color: #2f6bff; }
 .hud-actions { display: flex; gap: 4px; flex: 0 0 auto; }
 .h-btn {
-  width: 28px; height: 28px; border-radius: 50%; background: #f1f5fa; color: #3d4d61;
-  font-size: 12px; font-weight: 800; display: flex; align-items: center; justify-content: center;
+  width: 30px; height: 28px; border-radius: 50%; background: #f1f5fa; color: #3d4d61;
+  font-size: 11px; font-weight: 800; display: flex; align-items: center; justify-content: center;
+  padding: 0 3px; white-space: nowrap;
 }
 .h-btn.active { background: var(--primary); color: #fff; }
 
@@ -95,13 +100,35 @@ h1, h2, h3, h4, p { margin: 0; }
 .bchip.more { color: #8a6a35; }
 .bchip .bbar { position: absolute; left: 0; right: 0; bottom: 0; height: 2.5px; background: rgba(243,154,30,.16); display: block; }
 .bchip .bbar em { display: block; height: 100%; transition: width .2s linear; }
-.tools { position: absolute; right: 10px; bottom: 14px; display: flex; flex-direction: column; gap: 8px; z-index: 6; }
+.tools { position: absolute; right: 10px; bottom: 14px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; z-index: 6; }
 .tools button {
   width: 38px; height: 38px; border-radius: 50%; background: rgba(255,255,255,.96); color: #3a4c61;
   font-size: 19px; font-weight: 700; box-shadow: var(--shadow-sm); display: flex; align-items: center; justify-content: center;
   border: 1px solid rgba(255,255,255,.9);
 }
 .tools button:active { background: #eaf1ff; color: var(--primary); }
+.tools .mapbase-btn {
+  width: auto; min-width: 60px; padding: 0 10px 0 8px; height: 36px; border-radius: 18px; gap: 4px;
+  font-size: 11px; font-weight: 800; color: #2b4a6b; background: rgba(255,255,255,.98);
+  box-shadow: 0 3px 10px rgba(25,55,100,.14); border: 1px solid #d7e4f4;
+}
+.tools .mapbase-btn svg { flex: 0 0 auto; color: var(--primary); }
+.tools .mapbase-btn.open { background: var(--primary); color: #fff; border-color: var(--primary); }
+.tools .mapbase-btn.open svg { color: #fff; }
+.mapbase-menu {
+  position: absolute; right: 56px; bottom: 14px; z-index: 8;
+  display: flex; flex-direction: column; gap: 5px; padding: 6px;
+  background: rgba(255,255,255,.98); border: 1px solid rgba(255,255,255,.95); border-radius: 14px;
+  box-shadow: 0 8px 22px rgba(25,55,100,.18);
+}
+.mapbase-menu button {
+  display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 9px;
+  font-size: 11.5px; font-weight: 700; color: #33485f; white-space: nowrap; text-align: left;
+  background: transparent;
+}
+.mapbase-menu button .mb-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }
+.mapbase-menu button.on { background: var(--primary-soft); color: var(--primary); }
+.mapbase-menu button:active { background: #e8f0ff; }
 
 /* ---------- 底部 Dock ---------- */
 .dock {

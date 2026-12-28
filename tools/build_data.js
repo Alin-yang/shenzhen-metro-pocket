@@ -127,14 +127,14 @@ const stationList = Object.values(stMap).sort((a, b) => b.weight - a.weight);
 
 /* ---------------- 车辆、任务与参数 ---------------- */
 const TRAINS = [
-  { id: 'a6', name: '6A 型列车', tag: '舒适', ref: '1号线 罗宝线', cars: 6, capacity: 1608, vmax: 80, price: 1200000, coef: 1.0, comfortWord: '舒适', shape: 'A', color: '#00AB4A', longOk: true, unlockTask: null, desc: '深圳地铁主力 A 型车，6 节编组，动力足、启停快，适合大客流干线。' },
-  { id: 'b6', name: '6B 型列车', tag: '标准', ref: '3号线 龙岗线', cars: 6, capacity: 1460, vmax: 80, price: 1000000, coef: 0.9, comfortWord: '标准', shape: 'B', color: '#00A3DE', longOk: true, unlockTask: 'T1', desc: 'B 型车体略窄，造价最低，适合东部通勤骨干线。' },
-  { id: 'a6auto', name: '6A 无人驾驶', tag: '智能', ref: '12 / 16 号线', cars: 6, capacity: 1608, vmax: 80, price: 1500000, coef: 1.0, comfortWord: '智能', shape: 'A', color: '#A78EAD', longOk: true, unlockTask: 'T2', desc: 'GoA4 全自动运行，起停平稳，行车间隔更均匀。' },
-  { id: 'a8', name: '8A 型列车', tag: '宽敞', ref: '10号线 坂田线', cars: 8, capacity: 2144, vmax: 80, price: 1800000, coef: 1.0, comfortWord: '宽敞', shape: 'A', color: '#EC7091', longOk: false, unlockTask: 'T4', desc: '8 节 A 型大编组，单列定员 2144 人，适合南北向大客流。' },
-  { id: 'a8auto13', name: '8A 无人驾驶 · 石岩线', tag: '智慧', ref: '13号线 石岩线', cars: 8, capacity: 2144, vmax: 100, price: 2200000, coef: 1.05, comfortWord: '宽敞 · 智能', shape: 'A', color: '#D38407', longOk: false, unlockTask: 'T7', desc: '亮橙色带，100 km/h 全自动运行，串联深圳湾口岸与光明。' },
-  { id: 'a8auto20', name: '8A 无人驾驶 · 20号线', tag: '智慧', ref: '20号线 福永线', cars: 8, capacity: 2144, vmax: 120, price: 2400000, coef: 1.0, comfortWord: '宽敞 · 智能', shape: 'fly', color: '#9CD5DB', longOk: false, unlockTask: 'T9', desc: '淡青色带，120 km/h 全自动运行，机场北—会展城快线。' },
-  { id: 'a8auto14', name: '8A 无人驾驶 · 东部快线', tag: '豪华', ref: '14号线 东部快线', cars: 8, capacity: 2144, vmax: 120, price: 2800000, coef: 1.1, comfortWord: '豪华', shape: 'fly', color: '#ECCB5B', longOk: false, unlockTask: 'T8', desc: '“大鹏展翅”明黄涂装，大玻璃开放式车头，120 km/h 无人驾驶。' },
-  { id: 'air', name: '8A 机场快线', tag: '商务', ref: '11号线 机场线', cars: 8, capacity: 1860, vmax: 120, price: 3000000, coef: 1.3, comfortWord: '商务 · 舒适', shape: 'stream', color: '#631538', longOk: false, unlockTask: 'T6', desc: '6 节普通车厢 + 2 节商务车厢，绛紫渐变腰带，120 km/h。' },
+  { id: 'a6', name: '6A 型列车', tag: '舒适', ref: '1号线 罗宝线', cars: 6, capacity: 1608, vmax: 80, price: 850000, comfortWord: '舒适', shape: 'A', color: '#00AB4A', longOk: true, unlockTask: null, desc: '深圳地铁主力 A 型车，6 节编组，动力足、启停快，适合大客流干线。' },
+  { id: 'b6', name: '6B 型列车', tag: '标准', ref: '3号线 龙岗线', cars: 6, capacity: 1460, vmax: 80, price: 700000, comfortWord: '标准', shape: 'B', color: '#00A3DE', longOk: true, unlockTask: 'T1', desc: 'B 型车体略窄，造价最低，适合东部通勤骨干线。' },
+  { id: 'a6auto', name: '6A 无人驾驶', tag: '智能', ref: '12 / 16 号线', cars: 6, capacity: 1608, vmax: 80, price: 1050000, comfortWord: '智能', shape: 'A', color: '#A78EAD', longOk: true, unlockTask: 'T2', desc: 'GoA4 全自动运行，起停平稳，行车间隔更均匀。' },
+  { id: 'a8', name: '8A 型列车', tag: '宽敞', ref: '10号线 坂田线', cars: 8, capacity: 2144, vmax: 80, price: 1300000, comfortWord: '宽敞', shape: 'A', color: '#EC7091', longOk: false, unlockTask: 'T4', desc: '8 节 A 型大编组，单列定员 2144 人，适合南北向大客流。' },
+  { id: 'a8auto13', name: '8A 无人驾驶 · 石岩线', tag: '智慧', ref: '13号线 石岩线', cars: 8, capacity: 2144, vmax: 100, price: 1550000, comfortWord: '宽敞 · 智能', shape: 'A', color: '#D38407', longOk: false, unlockTask: 'T7', desc: '亮橙色带，100 km/h 全自动运行，串联深圳湾口岸与光明。' },
+  { id: 'a8auto20', name: '8A 无人驾驶 · 20号线', tag: '智慧', ref: '20号线 福永线', cars: 8, capacity: 2144, vmax: 120, price: 1700000, comfortWord: '宽敞 · 智能', shape: 'fly', color: '#9CD5DB', longOk: false, unlockTask: 'T9', desc: '淡青色带，120 km/h 全自动运行，机场北—会展城快线。' },
+  { id: 'a8auto14', name: '8A 无人驾驶 · 东部快线', tag: '豪华', ref: '14号线 东部快线', cars: 8, capacity: 2144, vmax: 120, price: 2000000, comfortWord: '豪华', shape: 'fly', color: '#ECCB5B', longOk: false, unlockTask: 'T8', desc: '“大鹏展翅”明黄涂装，大玻璃开放式车头，120 km/h 无人驾驶。' },
+  { id: 'air', name: '8A 机场快线', tag: '商务', ref: '11号线 机场线', cars: 8, capacity: 1860, vmax: 120, price: 2150000, comfortWord: '商务 · 舒适', shape: 'stream', color: '#631538', longOk: false, unlockTask: 'T6', desc: '6 节普通车厢 + 2 节商务车厢，绛紫渐变腰带，120 km/h。' },
 ];
 
 function segsOf(lineId, from, to) {
@@ -147,23 +147,24 @@ function segsOf(lineId, from, to) {
 }
 
 const TASKS = [
-  { id: 'T1', name: '罗宝线', line: '1号线', from: '国贸', to: '大剧院', segs: segsOf('L1', '国贸', '大剧院'), reward: 5000000, desc: '铺通 国贸—大剧院（经老街）' },
-  { id: 'T2', name: '蛇口线', line: '2号线', from: '海上世界', to: '世界之窗', segs: segsOf('L2', '海上世界', '世界之窗'), reward: 13500000, desc: '铺通 海上世界—世界之窗' },
-  { id: 'T3', name: '龙岗线', line: '3号线', from: '老街', to: '布吉', segs: segsOf('L3', '老街', '布吉'), reward: 7000000, desc: '铺通 老街—布吉' },
-  { id: 'T4', name: '龙华线', line: '4号线', from: '福田口岸', to: '深圳北站', segs: segsOf('L4', '福田口岸', '深圳北站'), reward: 8500000, desc: '铺通 福田口岸—深圳北站' },
-  { id: 'T5', name: '环中线', line: '5号线', from: '前海湾', to: '深圳北站', segs: segsOf('L5', '前海湾', '深圳北站'), reward: 16000000, desc: '铺通 前海湾—深圳北站' },
-  { id: 'T6', name: '机场线', line: '11号线', from: '福田', to: '机场', segs: segsOf('L11', '福田', '机场'), reward: 10000000, desc: '铺通 福田—机场' },
-  { id: 'T7', name: '坂田线', line: '10号线', from: '福田口岸', to: '华为', segs: segsOf('L10', '福田口岸', '华为'), reward: 15000000, desc: '铺通 福田口岸—华为' },
-  { id: 'T8', name: '东部快线', line: '14号线', from: '岗厦北', to: '大运', segs: segsOf('L14', '岗厦北', '大运'), reward: 7000000, desc: '铺通 岗厦北—大运' },
-  { id: 'T9', name: '盐田线', line: '8号线', from: '莲塘', to: '小梅沙', segs: segsOf('L8', '莲塘', '小梅沙'), reward: 7000000, desc: '铺通 莲塘—小梅沙' },
+  { id: 'T1', name: '罗宝线', line: '1号线', from: '国贸', to: '大剧院', segs: segsOf('L1', '国贸', '大剧院'), reward: 7500000, desc: '铺通 国贸—大剧院（经老街）' },
+  { id: 'T2', name: '蛇口线', line: '2号线', from: '海上世界', to: '世界之窗', segs: segsOf('L2', '海上世界', '世界之窗'), reward: 20250000, desc: '铺通 海上世界—世界之窗' },
+  { id: 'T3', name: '龙岗线', line: '3号线', from: '老街', to: '布吉', segs: segsOf('L3', '老街', '布吉'), reward: 10500000, desc: '铺通 老街—布吉' },
+  { id: 'T4', name: '龙华线', line: '4号线', from: '福田口岸', to: '深圳北站', segs: segsOf('L4', '福田口岸', '深圳北站'), reward: 12750000, desc: '铺通 福田口岸—深圳北站' },
+  { id: 'T5', name: '环中线', line: '5号线', from: '前海湾', to: '深圳北站', segs: segsOf('L5', '前海湾', '深圳北站'), reward: 24000000, desc: '铺通 前海湾—深圳北站' },
+  { id: 'T6', name: '机场线', line: '11号线', from: '福田', to: '机场', segs: segsOf('L11', '福田', '机场'), reward: 15000000, desc: '铺通 福田—机场' },
+  { id: 'T7', name: '坂田线', line: '10号线', from: '福田口岸', to: '华为', segs: segsOf('L10', '福田口岸', '华为'), reward: 22500000, desc: '铺通 福田口岸—华为' },
+  { id: 'T8', name: '东部快线', line: '14号线', from: '岗厦北', to: '大运', segs: segsOf('L14', '岗厦北', '大运'), reward: 10500000, desc: '铺通 岗厦北—大运' },
+  { id: 'T9', name: '盐田线', line: '8号线', from: '莲塘', to: '小梅沙', segs: segsOf('L8', '莲塘', '小梅沙'), reward: 10500000, desc: '铺通 莲塘—小梅沙' },
 ];
 TASKS.forEach(t => { if (!t.segs.length) throw new Error('no segs for ' + t.id); });
 
 const PARAMS = {
   initialCash: 6000000,
-  fareScale: 2.5,              // 综合票款系数：票款 = 深圳里程票价 × 2.5 × 车型票价系数（平衡铺轨成本与收益节奏）
+  fareScale: 1,                // 票价系数固定为 1：严格按深圳地铁现行里程分段票价结算（2 元起步，4/12/24 公里分段进位）
   timeScale: 480,           // 1x：现实 1 秒 = 游戏 480 秒（1 个游戏日 = 3 分钟）
   dayStartSec: 21600,          // 06:00
+  startYear: 2026,             // 第 1 天 = 2026-01-01，按自然年模拟（2026 年 365 天）
   baseDemand: 20000,           // 每权重单位日客流：全网满负荷（17 线、约 680 列）标定约 980–1000 万人次/日，对标 2026 深圳地铁日均客运量
   // 客流标定依据（2026-12 检索）：
   // · 2025 年末深圳常住人口 1824.85 万、实际管理人口超 2200 万（深圳市统计局 2025 年统计公报）
@@ -179,8 +180,8 @@ const PARAMS = {
   trainCostPerDay: 15000,
   stationCostPerDay: 8000,
   kmCostPerDay: 2500,
-  gradeCostWanPerKm: { 80: 60, 100: 80, 120: 100, 160: 160 }, // 万元/km
-  buildKmPerDay: 6,
+  gradeCostWanPerKm: { 80: 45, 100: 60, 120: 75, 160: 120 }, // 万元/km（80 级全网铺通约 2.85 亿，配合 2026 全年节奏）
+  buildKmPerDay: 10, // 每天铺轨公里数（工期 = 区间里程 ÷ 10 天）
   turnSec: 150,
   dwellBaseSec: 25,
   dwellMaxSec: 90,
