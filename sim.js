@@ -54,7 +54,7 @@
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-28b';
+      this.build = '2026-12-28c';
       this.speed = 1; this.paused = false; this._saveBroken = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
@@ -123,6 +123,8 @@
     }
     isServiceTime() { return this.dayTime < 64800; }
     clockSec() { return (21600 + this.dayTime) % 86400; }
+    // 运营日时刻（秒）：04:00 前算作运营日的 24:xx，用于跨零点比较末班经过时刻
+    serviceSec() { const c = this.clockSec(); return c < 14400 ? c + 86400 : c; }
     clockString() { const s = Math.floor(this.clockSec()); return String(Math.floor(s / 3600)).padStart(2, '0') + ':' + String(Math.floor(s % 3600 / 60)).padStart(2, '0'); }
     hhmm(sec) { sec = ((sec % 86400) + 86400) % 86400; return String(Math.floor(sec / 3600)).padStart(2, '0') + ':' + String(Math.floor(sec % 3600 / 60)).padStart(2, '0'); }
     /* 运营时间：各线按深圳地铁工作日首末班（data.js 的 op，out = 首站→末站方向，in = 末站→首站方向） */
@@ -149,6 +151,13 @@
       const last = Math.max(op.out[1], op.in[1]);
       const tail = !open && c > last && c <= last + 1500;
       return { open, tail, first: Math.min(op.out[0], op.in[0]), last, clock: c };
+    }
+    // 车站当前是否处于运营时段（首班经过前 / 末班经过后为已收车）
+    stationService(name) {
+      const st = this.stations[name];
+      if (!st || st._openAt == null || st._closeAt == null) return { open: false, first: null, last: null };
+      const svc = this.serviceSec();
+      return { open: svc >= st._openAt - 1e-6 && svc <= st._closeAt, first: st._openAt, last: st._closeAt };
     }
     trainPrice(modelId, consist) { const m = MODEL[modelId]; return Math.round(m.price * (consist === 'long' ? LONG_FACTOR : 1)); }
     trainCapacityBy(modelId, consist) { const m = MODEL[modelId]; return Math.round(m.capacity * (consist === 'long' ? LONG_FACTOR : 1)); }
@@ -226,6 +235,53 @@
         st.waiting = sum;
       }
       this._shareHour = -1;
+      this._rebuildServiceWindows();
+    }
+    // 每个站各线路、各方向的首班/末班经过时刻（按当前交路与站距推算，运营日秒制）
+    _rebuildServiceWindows() {
+      const win = {};
+      const put = (name, lineId, dir, tFirst, tLast) => {
+        let w = win[name] || (win[name] = { byDir: {}, first: Infinity, last: -1 });
+        const key = lineId + '|' + dir; const cur = w.byDir[key];
+        if (!cur) w.byDir[key] = { first: tFirst, last: tLast };
+        else { if (tFirst < cur.first) cur.first = tFirst; if (tLast > cur.last) cur.last = tLast; }
+        if (tFirst < w.first) w.first = tFirst;
+        if (tLast > w.last) w.last = tLast;
+      };
+      for (const r of this.routes) {
+        if (r.closed) continue;
+        const L = LINE[r.lineId]; if (!L) continue;
+        if (!r._stopSet) this._buildStops(r);
+        const stops = r._stops || []; if (stops.length < 2) continue;
+        const outW = (L.op && L.op.out) || [21600, 86400], inW = (L.op && L.op.in) || [21600, 86400];
+        let t = 0;
+        for (let k = 0; k < stops.length; k++) {
+          const s = stops[k];
+          if (k > 0) {
+            const prev = stops[k - 1];
+            for (let i = prev; i < s; i++) t += this.segTravelSec(this.segs[r.lineId + ':' + i]);
+            t += P.dwellBaseSec;
+          }
+          put(L.stations[s], r.lineId, 1, outW[0] + t, outW[1] + t);
+        }
+        t = 0;
+        for (let k = stops.length - 1; k >= 0; k--) {
+          const s = stops[k];
+          if (k < stops.length - 1) {
+            const prev = stops[k + 1];
+            for (let i = s; i < prev; i++) t += this.segTravelSec(this.segs[r.lineId + ':' + i]);
+            t += P.dwellBaseSec;
+          }
+          put(L.stations[s], r.lineId, -1, inW[0] + t, inW[1] + t);
+        }
+      }
+      this._win = win;
+      for (const n in this.stations) {
+        const st = this.stations[n]; const w = win[n];
+        st._byDir = w ? w.byDir : null;
+        st._openAt = w ? w.first : null;
+        st._closeAt = w ? w.last : null;
+      }
     }
     // 按当前小时刷新各站出发强度与去向份额（早/晚高峰方向不同）
     _refreshHourShares(hour) {
@@ -316,7 +372,9 @@
         }
         const path = [{ name: names[oi], line: null }]; const edges = [];
         for (const stp of steps) { path.push({ name: names[stp.toIdx], line: stp.line }); edges.push({ line: stp.line, km: stp.km }); }
-        return { name: c.name, time: c.time, w: c.base, weight: c.wgt, prof: PROFILE[c.name], share: c.base / sumBase, path, edges, dest: c.name };
+        const ed0 = edges[0]; const L0 = LINE[ed0.line];
+        const step0 = L0 ? (L0.stations.indexOf(path[1].name) - L0.stations.indexOf(names[oi])) : 1;
+        return { name: c.name, time: c.time, w: c.base, weight: c.wgt, prof: PROFILE[c.name], share: c.base / sumBase, path, edges, dest: c.name, _line: ed0.line, _dir: step0 > 0 ? 1 : -1 };
       });
     }
 
@@ -679,12 +737,12 @@
       const curve = P.hourlyCurve[clockHour] || 0; if (curve <= 0) return;
       if (this._shareHour !== clockHour) this._refreshHourShares(clockHour);
       const factor = 0.4 + 0.6 * this.sat / 100;
-      const clock = (this.dayTime + 21600) % 86400;
+      const svc = this.serviceSec();
       for (const n of this._builtList) {
         if (this._served && !this._served.stops[n]) continue;
         const st = this.stations[n]; if (!st.dests.length) continue;
-        // 末班车开出后本站不再新增候车（各线按真实首末班，停运时段不积压）
-        if (clock > (st._opLast || 82800)) continue;
+        // 运营时段外（首班前 / 末班后）不产生候车；首末班按该站实际交路经过时刻
+        if (st._openAt != null && (svc < st._openAt || svc > st._closeAt)) continue;
         // 出发强度随站点属性与时段变化（早高峰居住区多、晚高峰就业区多），日总量已归一
         const daily = DEF[n].weight * P.baseDemand * factor * (st._originF || 1);
         const add = daily / 86400 * dt * curve;
@@ -693,9 +751,19 @@
         if (st.waiting >= cap - 1e-6) { st.denied += add; this.today.denied += add; continue; }
         const room = cap - st.waiting; let placed = 0;
         const shares = st._shares || null;
+        // 某一去向的首跳方向末班已过：不再生成该方向候车，并在现有候车中剔除
+        const ok = []; let avail = 0;
         for (let di = 0; di < st.dests.length; di++) {
+          const d = st.dests[di]; const w = st._byDir && st._byDir[d._line + '|' + d._dir];
+          const open = !w || svc <= w.last;
+          ok.push(open);
+          if (open) avail += shares ? shares[di] : d.share;
+        }
+        if (avail <= 0) continue;
+        for (let di = 0; di < st.dests.length; di++) {
+          if (!ok[di]) continue;
           const d = st.dests[di];
-          let q = add * (shares ? shares[di] : d.share);
+          let q = add * ((shares ? shares[di] : d.share) / avail);
           if (placed + q > room) q = Math.max(0, room - placed);
           if (q <= 0) continue;
           st.groups[d.name] = (st.groups[d.name] || 0) + q;
@@ -703,6 +771,35 @@
         }
         st.waiting += placed; st.generated += placed; st.dayGen += placed; this.today.generated += placed; this.hourly[clockHour] += placed;
         if (placed < add - 1e-9) { st.denied += add - placed; this.today.denied += add - placed; }
+      }
+    }
+    // 停运清场：末班已过 / 线路已无在途列车的方向与车站，把等不到车的残留候车清零（不再显示有人）
+    _sweepClosedWaiting() {
+      const svc = this.serviceSec();
+      const activeLine = {};
+      for (const t of this.trains) {
+        if (t.state === 'IDLE') continue;
+        const r = this.routeById[t.routeId]; if (r && !r.closed) activeLine[r.lineId] = 1;
+      }
+      const noneActive = !Object.keys(activeLine).length;
+      for (const n of this._builtList) {
+        const st = this.stations[n];
+        const hasGroups = st.groups && Object.keys(st.groups).length > 0;
+        if (!(st.waiting > 0) && !hasGroups) continue;
+        if (noneActive || st._closeAt == null || svc > st._closeAt || svc < st._openAt) { st.waiting = 0; st.groups = {}; continue; }
+        if (!hasGroups) { st.waiting = 0; continue; }
+        let changed = false;
+        for (const dest in st.groups) {
+          const entry = st.dests.find(d => d.name === dest);
+          if (!entry) { delete st.groups[dest]; changed = true; continue; }
+          const w = st._byDir && st._byDir[entry._line + '|' + entry._dir];
+          // 该方向末班已过，或该线路当天已无任何在途/待发列车：乘客不再等待
+          if ((w && svc > w.last) || !activeLine[entry._line]) { delete st.groups[dest]; changed = true; }
+        }
+        if (changed) {
+          let sum = 0; for (const k in st.groups) sum += st.groups[k];
+          st.waiting = sum;
+        }
       }
     }
 
@@ -788,7 +885,11 @@
             const rev = D.fare(g.km) * (P.fareScale || 1) * model.coef * g.count;
             this.cash += rev; this.today.revenue += rev; route.rev += rev; this.today.alighted += g.count;
           } else {
-            if (st.dests.some(d => d.name === g.dest)) {
+            const entry = st.dests.find(d => d.name === g.dest);
+            const w = entry && st._byDir && st._byDir[entry._line + '|' + entry._dir];
+            const svc = this.serviceSec();
+            // 若换乘方向末班已过 / 站已收车：乘客不会滞留，直接出站离开
+            if (entry && (!w || svc <= w.last)) {
               st.groups[g.dest] = (st.groups[g.dest] || 0) + g.count; st.waiting += g.count; this.today.transferred += g.count;
             }
           }
@@ -880,6 +981,7 @@
       }
       this.generateDemand(dt);
       this.advanceTrains(dt);
+      if (this.dayTime > 57600) this._sweepClosedWaiting(); // 22:00 后随时清理已收车方向/车站的残留候车
       const cost = (this.trains.length * P.trainCostPerDay + this._builtList.length * P.stationCostPerDay + this._builtKm * P.kmCostPerDay) * dt / 86400;
       this.today.cost += cost; this.cash -= cost;
       if (this.simTime - this._satT >= 5) { this._satT = this.simTime; this.computeSatisfaction(); }

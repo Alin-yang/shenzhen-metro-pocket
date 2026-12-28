@@ -766,7 +766,12 @@
     const badgeAllZoom = view.scale >= 24;
     if (!sim.settings || sim.settings.waitBadge !== false) {
       const limit = badgeAllZoom ? 0 : view.scale >= 13 ? 16 : 7;
-      const cands = labelList.filter(it => it.st.waiting >= 1 || (badgeAllZoom && (!sim._served || sim._served.stops[it.s.name])));
+      const cands = labelList.filter(it => {
+        if (it.st.waiting >= 1) return true;
+        if (!badgeAllZoom || (sim._served && !sim._served.stops[it.s.name])) return false;
+        // 放大时显示 0 人标识，但首班前 / 收车后不显示候车气泡
+        return !sim.stationService || sim.stationService(it.s.name).open;
+      });
       cands.sort((a, b) => ((b.crowded ? 1 : 0) - (a.crowded ? 1 : 0)) || (b.ratio - a.ratio) || (b.st.waiting - a.st.waiting));
       let shown = 0;
       for (const it of cands) {
@@ -1326,6 +1331,8 @@
     h += '<div class="stat4"><div class="kpi"><span>客运量</span><b>' + fm(m.pax) + ' 人</b></div><div class="kpi"><span>票款</span><b class="blue">+¥' + fm(sim.today.revenue) + '</b></div>' +
       '<div class="kpi"><span>结余</span><b class="' + (m.profit >= 0 ? 'green' : 'red') + '">' + (m.profit >= 0 ? '+' : '-') + '¥' + fm(Math.abs(m.profit)) + '</b></div><div class="kpi"><span>满意度</span><b class="' + (m.sat >= 85 ? 'green' : m.sat >= 60 ? 'orange' : 'red') + '">' + Math.round(m.sat) + '%</b></div></div>';
     const avgTicket = sim.today.boarded > 0 ? sim.today.revenue / sim.today.boarded : 0;
+    const pp = D.PARAMS;
+    h += '<div class="card"><div class="card-row"><div class="card-name">客流口径</div><span class="pill blue">' + fm(pp.officialDailyRidership || 10000000) + ' / 日</span></div><div class="meta">按 2025 年末深圳常住人口 ' + ((pp.population || 18248500) / 10000).toFixed(2) + ' 万（实际管理人口超 ' + Math.round((pp.actualPopulation || 22000000) / 10000) + ' 万）与 2026 年深圳地铁官方日均客运量约 1000 万人次标定：全网满负荷约 980 万人次/日（含换乘，约为常住人口的 ' + Math.round(9.8e6 / (pp.population || 18248500) * 100) + '%），进站约 680 万人次/日。</div></div>';
     h += '<div class="card"><div class="card-row"><div class="card-name">票款构成</div><span class="pill blue">人均 ¥' + avgTicket.toFixed(2) + '</span></div><div class="meta">里程票价（2 元起步）× 综合票款系数 ' + (D.PARAMS.fareScale || 1) + ' × 车型票价系数；换乘连续计费、出站一次结算。</div></div>';
     h += '<div class="card"><div class="card-name">满意度明细</div>' +
       '<div class="kv-grid"><div class="kv"><span>运走率</span><b>' + pc(served) + ' · ' + fm(alighted) + '/' + fm(generated) + ' 人</b></div>' +
@@ -1377,7 +1384,7 @@
     h += '<div class="sheet-sub">数据与存档</div>';
     h += '<div class="card"><button class="set-row" data-act="open-save"><div class="set-main"><b>存档与备份</b><small>恢复 · 导出 · 导入</small></div><span class="arrow">›</span></button></div>';
     h += '<div class="card"><button class="set-row" data-act="restart"><div class="set-main"><b>重新开始</b><small>清空并重新开始</small></div><span class="arrow">›</span></button></div>';
-    h += '<div class="sheet-sub">关于</div><div class="card"><div class="about-card"><div class="about-logo">口</div><div><b>口袋地铁 · 深圳</b><small>灵感来源：《口袋高铁》（人工智能Ding）· 深圳地铁真实线网 17 条线 432 站<br>线路线形 © OpenStreetMap contributors (ODbL) · 底图瓦片 © 高德地图<br>构建 ' + sim.build + ' · 存档 v1</small></div></div></div>';
+    h += '<div class="sheet-sub">关于</div><div class="card"><div class="about-card"><div class="about-logo">口</div><div><b>口袋地铁 · 深圳</b><small>灵感来源：《口袋高铁》（人工智能Ding）· 深圳地铁真实线网 17 条线 432 站<br>线路线形 © OpenStreetMap contributors (ODbL) · 底图瓦片 © 高德地图<br>客流按 2025 年末常住人口 1824.85 万、2026 年官方日均客运量约 1000 万人次标定<br>构建 ' + sim.build + ' · 存档 v1</small></div></div></div>';
     h += '<button class="btn block ghost" data-act="close-sheet" style="margin-top:6px">返回</button>';
     return h;
   }
@@ -1421,10 +1428,12 @@
       const col = (a.cars >= 8 ? (a.dir === 1 ? '#eab308' : '#22c55e') : (a.dir === 1 ? '#3b82f6' : '#a855f7'));
       rows += '<tr><td class="id">' + a.trainId + '</td><td>' + esc(a.from) + '</td><td>' + esc(a.to) + '</td><td>' + sim.hhmm(now + a.eta) + '</td><td>' + a.platform + '</td><td><span style="display:inline-flex;align-items:center;gap:4px"><i style="width:7px;height:7px;border-radius:50%;background:' + col + ';display:inline-block"></i>' + a.cars + ' 节</span></td><td class="' + (a.late ? 'late' : 'ok') + '">' + (a.late ? '晚点' : '正点') + '</td></tr>';
     }
+    const sst = sim.stationService(name);
+    const serviceTag = sst.open ? '' : ' · 已收车' + (sst.first != null ? '（首班 ' + sim.hhmm(sst.first) + '）' : '');
     $('boardCard').innerHTML =
       '<div class="board-kicker">STATION BOARD · 本站大屏</div>' +
       '<div class="board-head"><h1>' + esc(name) + '</h1><div class="bclock">现在<b>' + sim.clockString() + '</b></div></div>' +
-      '<div class="board-sub">在途 ' + sim.trains.length + ' 列 · 站台 ' + info.platforms + ' 座 · 待运 ' + info.waiting + ' 人 · 当日 ' + info.def.lines.map(id => sim.line(id).name).join(' / ') + '</div>' +
+      '<div class="board-sub">在途 ' + sim.trains.filter(t => t.state !== 'IDLE').length + ' 列 · 站台 ' + info.platforms + ' 座 · 待运 ' + info.waiting + ' 人 · 当日 ' + info.def.lines.map(id => sim.line(id).name).join(' / ') + serviceTag + '</div>' +
       legend +
       '<table class="board-table"><thead><tr><th>车次</th><th>始发站</th><th>终到站</th><th>到/开</th><th>站台</th><th>编组</th><th>状态</th></tr></thead><tbody>' +
       (rows || '<tr><td colspan="7" style="text-align:center;color:#7f92ab;padding:26px 0">暂无列车经过本站</td></tr>') +
