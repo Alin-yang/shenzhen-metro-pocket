@@ -580,13 +580,26 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     }
 
     /* ---------------- 网络 / 路径 / 去向 ---------------- */
+    // 已通车范围：被未关闭交路覆盖的区间 + 交路实际停靠的站；未通车的站/区间不产生也不吸引客流
+    _servedIndex() {
+      const stops = {}, segs = {};
+      for (const r of this.routes) {
+        if (r.closed) continue;
+        const L = LINE[r.lineId]; if (!L) continue;
+        if (!r._stopSet) this._buildStops(r);
+        for (const i of r._stops) stops[L.stations[i]] = 1;
+        for (let i = r.fromIdx; i < r.toIdx; i++) segs[r.lineId + ':' + i] = 1;
+      }
+      return { stops, segs };
+    }
     recomputeNetwork() {
+      const served = this._servedIndex(); this._served = served;
       const names = this._builtList || [];
       const idOf = {}; names.forEach((n, i) => { idOf[n] = i; });
       const N = names.length; const adj = new Array(N); for (let i = 0; i < N; i++) adj[i] = [];
       const pair = new Map();
       for (const id in this.segs) {
-        const sg = this.segs[id]; if (!sg.built || sg.closed) continue;
+        const sg = this.segs[id]; if (!sg.built || sg.closed || !served.segs[id]) continue;
         const ia = idOf[sg.a], ib = idOf[sg.b]; if (ia === undefined || ib === undefined) continue;
         const li = LINEIDX[sg.line]; const sec = this.segTravelSec(sg);
         adj[ia].push({ to: ib, li, line: sg.line, sec, km: sg.km });
@@ -597,6 +610,12 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       this._net = net;
       for (let oi = 0; oi < N; oi++) {
         const st = this.stations[names[oi]];
+        if (!served.stops[names[oi]]) {
+          // 未通车/无交路停靠：清空候车与去向，不参与客流
+          st.dests = []; st._wHour = -1; st._shares = null; st._originF = 1;
+          st.waiting = 0; st.groups = {};
+          continue;
+        }
         st.dests = this._computeDests(oi, net);
         st._wHour = -1; st._shares = null; st._originF = 1;
         const valid = {}; st.dests.forEach(d => { valid[d.name] = 1; });
@@ -670,9 +689,11 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
         }
       }
       const cands = [];
+      const srvd = this._served && this._served.stops;
       for (let si = 0; si < N; si++) {
         if (si === oi || best[si] === Infinity || best[si] > 7200) continue;
-        const nm = names[si]; const wgt = DEF[nm].weight; const pr = PROFILE[nm];
+        const nm = names[si]; if (srvd && !srvd[nm]) continue;
+        const wgt = DEF[nm].weight; const pr = PROFILE[nm];
         const near = 1 + best[si] / 1800;
         cands.push({ si, name: nm, time: best[si], wgt, base: wgt / near, job: wgt * pr.md / near, home: wgt * pr.ed / near });
       }
@@ -802,6 +823,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       };
       this._buildStops(route);
       this.routes.push(route); this.routeById[route.id] = route;
+      this.recomputeNetwork();
       this._buyTrain(route, 1);
       if (this.settings.oldPlayer) {
         const plan = this.computeAutoPlan();
@@ -855,6 +877,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       for (const tid of r.trains) { const t = this.trainById[tid]; if (t) delete this.trainById[tid]; }
       this.trains = this.trains.filter(t => t.routeId !== routeId);
       this.routes = this.routes.filter(x => x.id !== routeId); delete this.routeById[routeId];
+      this.recomputeNetwork();
       return { ok: true };
     }
     setRouteRange(routeId, fromIdx, toIdx) {
@@ -866,6 +889,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       r.fromIdx = a; r.toIdx = b; this._buildStops(r);
       r.trains.forEach((tid, k) => { const t = this.trainById[tid]; if (t) { t.cur = k % 2 === 0 ? a : b; t.dir = k % 2 === 0 ? 1 : -1; t.state = 'TURN'; t.timer = 5; t.onboard = {}; t.load = 0; t.progress = 0; } });
       r.lastDepart = { '1': -1e9, '-1': -1e9 }; r.departCount = 0; r.lateCount = 0;
+      this.recomputeNetwork();
       return { ok: true, msg: '交路已调整为 ' + L.stations[a] + '—' + L.stations[b] };
     }
     // 待开通新站：已铺通但尚未被任何交路覆盖，且与本线某条交路端点相邻
@@ -912,6 +936,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
         b = idx;
       } else return { ok: false, msg: '新站不与交路端点相邻' };
       r.fromIdx = a; r.toIdx = b; this._buildStops(r);
+      this.recomputeNetwork();
       return { ok: true, route: r, msg: '已自动通车 · ' + L.name + ' 交路延伸至 ' + stationName };
     }
     setRouteHeadway(routeId, sec) {
@@ -923,6 +948,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       const r = this.routeById[routeId]; if (!r) return false;
       r.service = service === 'express' ? 'express' : 'local'; this._buildStops(r);
       r.trains.forEach((tid, k) => { const t = this.trainById[tid]; if (t) { t.cur = k % 2 === 0 ? r.fromIdx : r.toIdx; t.dir = k % 2 === 0 ? 1 : -1; t.state = 'TURN'; t.timer = 5; t.onboard = {}; t.load = 0; t.progress = 0; } });
+      this.recomputeNetwork();
       return true;
     }
     setRouteModel(routeId, modelId, consist) {
@@ -1052,6 +1078,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       if (this._shareHour !== clockHour) this._refreshHourShares(clockHour);
       const factor = 0.4 + 0.6 * this.sat / 100;
       for (const n of this._builtList) {
+        if (this._served && !this._served.stops[n]) continue;
         const st = this.stations[n]; if (!st.dests.length) continue;
         // 出发强度随站点属性与时段变化（早高峰居住区多、晚高峰就业区多），日总量已归一
         const daily = DEF[n].weight * P.baseDemand * factor * (st._originF || 1);
@@ -1279,7 +1306,9 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
         if (LINE[r.lineId].stations[t.cur] === name) parked++;
       }
       const serveRate = st.dayGen > 0 ? clamp(st.dayServed / st.dayGen, 0, 1) : 1;
-      return { name, def: d, built: st.built, platforms: st.platforms, maxPlatforms: P.maxPlatforms[d.tier], cap, waiting: Math.round(st.waiting), waitingExact: st.waiting, ratio, parked, serveRate, demand: Math.round(d.weight * P.baseDemand * (0.4 + 0.6 * this.sat / 100) * (st._originF || 1)), denied: st.denied, tier: d.tier, expandCost: this.platformExpandCost(name), groups: st.groups, dests: st.dests };
+      const served = !!(this._served && this._served.stops[name]);
+      const demand = served ? Math.round(d.weight * P.baseDemand * (0.4 + 0.6 * this.sat / 100) * (st._originF || 1)) : 0;
+      return { name, def: d, built: st.built, served, platforms: st.platforms, maxPlatforms: P.maxPlatforms[d.tier], cap, waiting: Math.round(st.waiting), waitingExact: st.waiting, ratio, parked, serveRate, demand, denied: st.denied, tier: d.tier, expandCost: this.platformExpandCost(name), groups: st.groups, dests: st.dests };
     }
     stationArrivals(name, limit) {
       limit = limit || 12; const out = [];
@@ -1889,7 +1918,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     const badgeAllZoom = view.scale >= 24;
     if (!sim.settings || sim.settings.waitBadge !== false) {
       const limit = badgeAllZoom ? 0 : view.scale >= 13 ? 16 : 7;
-      const cands = labelList.filter(it => badgeAllZoom || it.st.waiting >= 1);
+      const cands = labelList.filter(it => it.st.waiting >= 1 || (badgeAllZoom && (!sim._served || sim._served.stops[it.s.name])));
       cands.sort((a, b) => ((b.crowded ? 1 : 0) - (a.crowded ? 1 : 0)) || (b.ratio - a.ratio) || (b.st.waiting - a.st.waiting));
       let shown = 0;
       for (const it of cands) {
@@ -2366,6 +2395,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     const name = ui.args.station; const def = D.STATIONS[name]; const info = sim.stationInfo(name);
     let h = '<div class="sheet-sub">站内列车 ' + info.parked + ' 列 · 站台 ' + info.platforms + ' 座 · 资金 ' + money(sim.cash) + '</div>';
     if (!sim.stations[name].built) return h + '<div class="empty">该站尚未通车</div>';
+    if (!info.served) h += '<div class="meta" style="color:#c97806;margin:4px 2px">本站已铺通但尚未接入交路，通车后才开始产生客流。可在顶部「通车」或地图上的新站直接接入。</div>';
     const dirs = [];
     for (const lid of def.lines) {
       const L = sim.line(lid); const idx = L.stations.indexOf(name);
@@ -2402,7 +2432,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       const L = sim.line(x.def.lines[0]); const over = Math.max(0, x.parked - x.platforms);
       const tier = x.tier === 'hub' ? '枢纽站' : x.tier === 'interchange' ? '换乘站' : '普通站';
       const capNow = sim.cash >= x.expandCost; const maxed = x.platforms >= x.maxPlatforms;
-      h += '<div class="card"><div class="card-row"><div class="card-name">' + esc(x.name) + ' <span class="pill">' + tier + '</span> ' + x.def.lines.map(id => '<span class="dot" style="background:' + sim.line(id).color + '"></span>').join('') + '</div>' +
+      h += '<div class="card"><div class="card-row"><div class="card-name">' + esc(x.name) + ' <span class="pill">' + tier + '</span>' + (x.served ? '' : ' <span class="pill orange">待通车</span>') + ' ' + x.def.lines.map(id => '<span class="dot" style="background:' + sim.line(id).color + '"></span>').join('') + '</div>' +
         '<span class="pill ' + (over ? 'red' : x.parked ? 'blue' : 'on') + '">站台 ' + x.platforms + '/' + x.maxPlatforms + ' · 站内 ' + x.parked + (over ? '（超' + over + '）' : '') + '</span></div>' +
         '<div class="kv-grid"><div class="kv"><span>待运</span><b>' + x.waiting + ' 人</b></div><div class="kv"><span>运走率</span><b class="' + (x.serveRate >= 0.95 ? 'good' : x.serveRate >= 0.7 ? 'warn' : 'bad') + '">' + pc(x.serveRate) + '</b></div>' +
         '<div class="kv"><span>日需求</span><b>' + fm(x.demand) + ' 人</b></div><div class="kv"><span>客流上限</span><b>' + pc(x.ratio) + ' · ' + fm(x.waiting) + '/' + fm(x.cap) + '</b></div></div>' +
@@ -2416,7 +2446,9 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   function renderStations() {
     let h = '<div class="sheet-sub">一座站台停一列，仅限发车；站台规模决定客流上限</div>';
     h += '<input id="stSearch" placeholder="搜索车站名，如 车公庙 / 罗湖" value="' + esc(ui.stationsQuery) + '" style="width:100%;padding:10px 12px;border:1px solid #e3ebf3;border-radius:12px;background:#fff;font-size:12px;outline:none;margin-bottom:8px">';
-    h += '<div class="meta" style="margin:0 2px 8px">已通车 ' + sim._builtList.length + ' 座 · 点击站名查看「本站大屏」</div><div id="stList">' + stListHTML() + '</div>';
+    const stAll = sim._builtList.map(n => sim.stationInfo(n));
+    const stServed = stAll.filter(x => x.served).length, stWait = stAll.length - stServed;
+    h += '<div class="meta" style="margin:0 2px 8px">已通车 ' + stServed + ' 座' + (stWait ? ' · 待通车 ' + stWait + ' 座（通车后才产生客流）' : '') + ' · 点击站名查看「本站大屏」</div><div id="stList">' + stListHTML() + '</div>';
     return h;
   }
 

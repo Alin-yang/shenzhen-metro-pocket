@@ -136,13 +136,26 @@
     }
 
     /* ---------------- 网络 / 路径 / 去向 ---------------- */
+    // 已通车范围：被未关闭交路覆盖的区间 + 交路实际停靠的站；未通车的站/区间不产生也不吸引客流
+    _servedIndex() {
+      const stops = {}, segs = {};
+      for (const r of this.routes) {
+        if (r.closed) continue;
+        const L = LINE[r.lineId]; if (!L) continue;
+        if (!r._stopSet) this._buildStops(r);
+        for (const i of r._stops) stops[L.stations[i]] = 1;
+        for (let i = r.fromIdx; i < r.toIdx; i++) segs[r.lineId + ':' + i] = 1;
+      }
+      return { stops, segs };
+    }
     recomputeNetwork() {
+      const served = this._servedIndex(); this._served = served;
       const names = this._builtList || [];
       const idOf = {}; names.forEach((n, i) => { idOf[n] = i; });
       const N = names.length; const adj = new Array(N); for (let i = 0; i < N; i++) adj[i] = [];
       const pair = new Map();
       for (const id in this.segs) {
-        const sg = this.segs[id]; if (!sg.built || sg.closed) continue;
+        const sg = this.segs[id]; if (!sg.built || sg.closed || !served.segs[id]) continue;
         const ia = idOf[sg.a], ib = idOf[sg.b]; if (ia === undefined || ib === undefined) continue;
         const li = LINEIDX[sg.line]; const sec = this.segTravelSec(sg);
         adj[ia].push({ to: ib, li, line: sg.line, sec, km: sg.km });
@@ -153,6 +166,12 @@
       this._net = net;
       for (let oi = 0; oi < N; oi++) {
         const st = this.stations[names[oi]];
+        if (!served.stops[names[oi]]) {
+          // 未通车/无交路停靠：清空候车与去向，不参与客流
+          st.dests = []; st._wHour = -1; st._shares = null; st._originF = 1;
+          st.waiting = 0; st.groups = {};
+          continue;
+        }
         st.dests = this._computeDests(oi, net);
         st._wHour = -1; st._shares = null; st._originF = 1;
         const valid = {}; st.dests.forEach(d => { valid[d.name] = 1; });
@@ -226,9 +245,11 @@
         }
       }
       const cands = [];
+      const srvd = this._served && this._served.stops;
       for (let si = 0; si < N; si++) {
         if (si === oi || best[si] === Infinity || best[si] > 7200) continue;
-        const nm = names[si]; const wgt = DEF[nm].weight; const pr = PROFILE[nm];
+        const nm = names[si]; if (srvd && !srvd[nm]) continue;
+        const wgt = DEF[nm].weight; const pr = PROFILE[nm];
         const near = 1 + best[si] / 1800;
         cands.push({ si, name: nm, time: best[si], wgt, base: wgt / near, job: wgt * pr.md / near, home: wgt * pr.ed / near });
       }
@@ -358,6 +379,7 @@
       };
       this._buildStops(route);
       this.routes.push(route); this.routeById[route.id] = route;
+      this.recomputeNetwork();
       this._buyTrain(route, 1);
       if (this.settings.oldPlayer) {
         const plan = this.computeAutoPlan();
@@ -411,6 +433,7 @@
       for (const tid of r.trains) { const t = this.trainById[tid]; if (t) delete this.trainById[tid]; }
       this.trains = this.trains.filter(t => t.routeId !== routeId);
       this.routes = this.routes.filter(x => x.id !== routeId); delete this.routeById[routeId];
+      this.recomputeNetwork();
       return { ok: true };
     }
     setRouteRange(routeId, fromIdx, toIdx) {
@@ -422,6 +445,7 @@
       r.fromIdx = a; r.toIdx = b; this._buildStops(r);
       r.trains.forEach((tid, k) => { const t = this.trainById[tid]; if (t) { t.cur = k % 2 === 0 ? a : b; t.dir = k % 2 === 0 ? 1 : -1; t.state = 'TURN'; t.timer = 5; t.onboard = {}; t.load = 0; t.progress = 0; } });
       r.lastDepart = { '1': -1e9, '-1': -1e9 }; r.departCount = 0; r.lateCount = 0;
+      this.recomputeNetwork();
       return { ok: true, msg: '交路已调整为 ' + L.stations[a] + '—' + L.stations[b] };
     }
     // 待开通新站：已铺通但尚未被任何交路覆盖，且与本线某条交路端点相邻
@@ -468,6 +492,7 @@
         b = idx;
       } else return { ok: false, msg: '新站不与交路端点相邻' };
       r.fromIdx = a; r.toIdx = b; this._buildStops(r);
+      this.recomputeNetwork();
       return { ok: true, route: r, msg: '已自动通车 · ' + L.name + ' 交路延伸至 ' + stationName };
     }
     setRouteHeadway(routeId, sec) {
@@ -479,6 +504,7 @@
       const r = this.routeById[routeId]; if (!r) return false;
       r.service = service === 'express' ? 'express' : 'local'; this._buildStops(r);
       r.trains.forEach((tid, k) => { const t = this.trainById[tid]; if (t) { t.cur = k % 2 === 0 ? r.fromIdx : r.toIdx; t.dir = k % 2 === 0 ? 1 : -1; t.state = 'TURN'; t.timer = 5; t.onboard = {}; t.load = 0; t.progress = 0; } });
+      this.recomputeNetwork();
       return true;
     }
     setRouteModel(routeId, modelId, consist) {
@@ -608,6 +634,7 @@
       if (this._shareHour !== clockHour) this._refreshHourShares(clockHour);
       const factor = 0.4 + 0.6 * this.sat / 100;
       for (const n of this._builtList) {
+        if (this._served && !this._served.stops[n]) continue;
         const st = this.stations[n]; if (!st.dests.length) continue;
         // 出发强度随站点属性与时段变化（早高峰居住区多、晚高峰就业区多），日总量已归一
         const daily = DEF[n].weight * P.baseDemand * factor * (st._originF || 1);
@@ -835,7 +862,9 @@
         if (LINE[r.lineId].stations[t.cur] === name) parked++;
       }
       const serveRate = st.dayGen > 0 ? clamp(st.dayServed / st.dayGen, 0, 1) : 1;
-      return { name, def: d, built: st.built, platforms: st.platforms, maxPlatforms: P.maxPlatforms[d.tier], cap, waiting: Math.round(st.waiting), waitingExact: st.waiting, ratio, parked, serveRate, demand: Math.round(d.weight * P.baseDemand * (0.4 + 0.6 * this.sat / 100) * (st._originF || 1)), denied: st.denied, tier: d.tier, expandCost: this.platformExpandCost(name), groups: st.groups, dests: st.dests };
+      const served = !!(this._served && this._served.stops[name]);
+      const demand = served ? Math.round(d.weight * P.baseDemand * (0.4 + 0.6 * this.sat / 100) * (st._originF || 1)) : 0;
+      return { name, def: d, built: st.built, served, platforms: st.platforms, maxPlatforms: P.maxPlatforms[d.tier], cap, waiting: Math.round(st.waiting), waitingExact: st.waiting, ratio, parked, serveRate, demand, denied: st.denied, tier: d.tier, expandCost: this.platformExpandCost(name), groups: st.groups, dests: st.dests };
     }
     stationArrivals(name, limit) {
       limit = limit || 12; const out = [];

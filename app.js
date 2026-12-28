@@ -514,7 +514,7 @@
     const badgeAllZoom = view.scale >= 24;
     if (!sim.settings || sim.settings.waitBadge !== false) {
       const limit = badgeAllZoom ? 0 : view.scale >= 13 ? 16 : 7;
-      const cands = labelList.filter(it => badgeAllZoom || it.st.waiting >= 1);
+      const cands = labelList.filter(it => it.st.waiting >= 1 || (badgeAllZoom && (!sim._served || sim._served.stops[it.s.name])));
       cands.sort((a, b) => ((b.crowded ? 1 : 0) - (a.crowded ? 1 : 0)) || (b.ratio - a.ratio) || (b.st.waiting - a.st.waiting));
       let shown = 0;
       for (const it of cands) {
@@ -991,6 +991,7 @@
     const name = ui.args.station; const def = D.STATIONS[name]; const info = sim.stationInfo(name);
     let h = '<div class="sheet-sub">站内列车 ' + info.parked + ' 列 · 站台 ' + info.platforms + ' 座 · 资金 ' + money(sim.cash) + '</div>';
     if (!sim.stations[name].built) return h + '<div class="empty">该站尚未通车</div>';
+    if (!info.served) h += '<div class="meta" style="color:#c97806;margin:4px 2px">本站已铺通但尚未接入交路，通车后才开始产生客流。可在顶部「通车」或地图上的新站直接接入。</div>';
     const dirs = [];
     for (const lid of def.lines) {
       const L = sim.line(lid); const idx = L.stations.indexOf(name);
@@ -1027,7 +1028,7 @@
       const L = sim.line(x.def.lines[0]); const over = Math.max(0, x.parked - x.platforms);
       const tier = x.tier === 'hub' ? '枢纽站' : x.tier === 'interchange' ? '换乘站' : '普通站';
       const capNow = sim.cash >= x.expandCost; const maxed = x.platforms >= x.maxPlatforms;
-      h += '<div class="card"><div class="card-row"><div class="card-name">' + esc(x.name) + ' <span class="pill">' + tier + '</span> ' + x.def.lines.map(id => '<span class="dot" style="background:' + sim.line(id).color + '"></span>').join('') + '</div>' +
+      h += '<div class="card"><div class="card-row"><div class="card-name">' + esc(x.name) + ' <span class="pill">' + tier + '</span>' + (x.served ? '' : ' <span class="pill orange">待通车</span>') + ' ' + x.def.lines.map(id => '<span class="dot" style="background:' + sim.line(id).color + '"></span>').join('') + '</div>' +
         '<span class="pill ' + (over ? 'red' : x.parked ? 'blue' : 'on') + '">站台 ' + x.platforms + '/' + x.maxPlatforms + ' · 站内 ' + x.parked + (over ? '（超' + over + '）' : '') + '</span></div>' +
         '<div class="kv-grid"><div class="kv"><span>待运</span><b>' + x.waiting + ' 人</b></div><div class="kv"><span>运走率</span><b class="' + (x.serveRate >= 0.95 ? 'good' : x.serveRate >= 0.7 ? 'warn' : 'bad') + '">' + pc(x.serveRate) + '</b></div>' +
         '<div class="kv"><span>日需求</span><b>' + fm(x.demand) + ' 人</b></div><div class="kv"><span>客流上限</span><b>' + pc(x.ratio) + ' · ' + fm(x.waiting) + '/' + fm(x.cap) + '</b></div></div>' +
@@ -1041,7 +1042,9 @@
   function renderStations() {
     let h = '<div class="sheet-sub">一座站台停一列，仅限发车；站台规模决定客流上限</div>';
     h += '<input id="stSearch" placeholder="搜索车站名，如 车公庙 / 罗湖" value="' + esc(ui.stationsQuery) + '" style="width:100%;padding:10px 12px;border:1px solid #e3ebf3;border-radius:12px;background:#fff;font-size:12px;outline:none;margin-bottom:8px">';
-    h += '<div class="meta" style="margin:0 2px 8px">已通车 ' + sim._builtList.length + ' 座 · 点击站名查看「本站大屏」</div><div id="stList">' + stListHTML() + '</div>';
+    const stAll = sim._builtList.map(n => sim.stationInfo(n));
+    const stServed = stAll.filter(x => x.served).length, stWait = stAll.length - stServed;
+    h += '<div class="meta" style="margin:0 2px 8px">已通车 ' + stServed + ' 座' + (stWait ? ' · 待通车 ' + stWait + ' 座（通车后才产生客流）' : '') + ' · 点击站名查看「本站大屏」</div><div id="stList">' + stListHTML() + '</div>';
     return h;
   }
 
