@@ -54,7 +54,7 @@
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-28d';
+      this.build = '2026-12-28e';
       this.speed = 1; this.paused = false; this._saveBroken = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
@@ -95,7 +95,7 @@
       this.history = []; this.cumulative = 0; this.hourly = new Array(24).fill(0);
       this.yearStats = this._blankYear(P.startYear || 2026); this.lastAnnual = null;
       this.counters = { route: 1, train: 1 };
-      this.settings = { dailyReport: true, oldPlayer: false, muted: false, waitBadge: true, mapBase: 'road', tracks: [true, false, false, false, false, false] };
+      this.settings = { dailyReport: true, oldPlayer: false, muted: false, waitBadge: true, mapBase: 'road', tracks: [true, false, false, false, false, false], musicTrack: 0 };
       this.lastReport = null; this._satT = -1;
       this._builtList = []; this._builtKm = 0; this._building = new Set(); this._shareHour = -1;
       this._buildDone('L1:0', true);
@@ -1258,7 +1258,7 @@
       while (tracks.length < 6) tracks.push(false);
       this.settings = {
         dailyReport: sv2.dailyReport !== false, oldPlayer: !!sv2.oldPlayer, muted: !!sv2.muted, waitBadge: sv2.waitBadge !== false,
-        mapBase: (sv2.mapBase === 'std' || sv2.mapBase === 'sat' || sv2.mapBase === 'road') ? sv2.mapBase : 'road', tracks,
+        mapBase: (sv2.mapBase === 'std' || sv2.mapBase === 'sat' || sv2.mapBase === 'road') ? sv2.mapBase : 'road', tracks, musicTrack: Math.min(4, Math.max(0, int(sv2.musicTrack, 0))),
       };
 
       this.lastReport = null; this._satT = -1; this._shareHour = -1;

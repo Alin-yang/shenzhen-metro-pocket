@@ -5,7 +5,7 @@
   const $ = id => document.getElementById(id);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   let sim = new MetroSim();
-  window.__metro = { get sim() { return sim; }, get view() { return view; } };
+  window.__metro = { get sim() { return sim; }, get view() { return view; }, get audio() { return AudioBox; } };
 
   const AUTO = 'pmetro.save.v1', BACKUP = 'pmetro.save.backup';
   const LS = {
@@ -110,42 +110,280 @@
     clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), ms || 1800);
   }
 
-  /* ---------------- 音效 / 曲目 ---------------- */
+  /* ---------------- 背景音乐：5 首 Web Audio 原生合成曲目 ---------------- */
+  const MUSIC_TRACKS = [
+    {
+      name: '晨间通勤', style: '轻快电子 · 96 BPM', desc: '明亮木琴与轻快鼓点，像清晨首班车驶出罗湖。', bpm: 96,
+      chords: [[60, 64, 67, 71], [57, 60, 64, 67], [53, 57, 60, 64], [55, 59, 62, 64]],
+      pad: 'warm', padVol: 0.9,
+      lead: { type: 'marimba', dur: 1.8, vol: 1.0, notes: [
+        72, null, 76, null, 79, null, null, 76, 74, null, 72, null, 76, null, null, null,
+        69, null, 72, null, 76, null, null, 72, 71, null, 74, null, 72, null, null, null,
+        72, null, 76, null, 79, null, 81, null, 79, 76, null, 74, 72, null, 76, null,
+        74, null, 76, null, 79, null, 76, null, 72, null, null, 67, 72, null, null, null
+      ] },
+      bass: { steps: [0, 6, 8, 12], offs: [0, 0, 7, 0], dur: 2.4 },
+      drums: {
+        kick: [0.9, 0, 0, 0, 0, 0, 0, 0.5, 0.85, 0, 0, 0, 0, 0, 0, 0],
+        snare: [0, 0, 0, 0, 0.55, 0, 0, 0, 0, 0, 0, 0, 0.55, 0, 0, 0.15],
+        hat: [0.3, 0, 0.18, 0, 0.3, 0, 0.2, 0, 0.3, 0, 0.18, 0, 0.3, 0, 0.22, 0.2]
+      }
+    },
+    {
+      name: '都市脉搏', style: 'Lo-fi 律动 · 88 BPM', desc: '慵懒电钢与松弛鼓点，写高峰通勤的都市节拍。', bpm: 88,
+      chords: [[50, 53, 57, 60], [46, 50, 53, 57], [43, 46, 50, 53], [45, 49, 52, 55]],
+      pad: 'warm', padVol: 0.55,
+      keys: { type: 'epiano', steps: [0, 6, 10, 14], dur: 3.2, vol: 0.8 },
+      lead: { type: 'epiano', dur: 2.2, vol: 0.9, notes: [
+        62, null, null, 65, null, 69, null, null, 67, null, 65, null, 62, null, null, null,
+        60, null, null, 62, null, 65, null, null, 64, null, 62, null, 60, null, null, null,
+        62, null, null, 65, null, 69, null, 72, 70, null, 69, null, 65, null, null, null,
+        67, null, 65, null, 62, null, null, null, 60, null, 62, null, 65, null, null, null
+      ] },
+      bass: { steps: [0, 7, 10], offs: [0, 0, 7], dur: 2.6 },
+      drums: {
+        kick: [1, 0, 0, 0, 0, 0, 0.55, 0, 0.85, 0, 0, 0, 0, 0, 0.35, 0],
+        snare: [0, 0, 0, 0, 0.6, 0, 0, 0, 0, 0, 0, 0, 0.62, 0, 0, 0],
+        hat: [0.26, 0, 0.12, 0.16, 0.24, 0, 0.12, 0.18, 0.26, 0, 0.12, 0.16, 0.24, 0, 0.14, 0.2]
+      }
+    },
+    {
+      name: '深南夜行', style: '合成器浪潮 · 76 BPM', desc: '暖色合成垫与琶音，深南大道晚风与霓虹。', bpm: 76,
+      chords: [[57, 60, 64, 67], [53, 57, 60, 64], [48, 52, 55, 59], [55, 59, 62, 64]],
+      pad: 'night', padVol: 1.0,
+      arp: { type: 'pluck', pat: [0, -1, 2, 1, 3, -1, 2, 1, 0, -1, 2, 1, 3, 2, -1, 1], dur: 1.8, vol: 0.9, oct: 12 },
+      lead: { type: 'pluck', dur: 3.2, vol: 0.6, notes: [
+        76, null, null, null, null, null, 74, null, 72, null, null, null, null, null, 76, null,
+        74, null, null, null, null, null, 72, null, 69, null, null, null, null, null, null, null,
+        67, null, null, null, 72, null, 76, null, 79, null, null, null, 76, null, 74, null,
+        72, null, null, null, null, null, null, null, 69, null, 67, null, 72, null, null, null
+      ] },
+      bass: { steps: [0, 4, 8, 12], offs: [0, 0, 7, 7], dur: 2.0 },
+      drums: {
+        kick: [0.9, 0, 0, 0, 0, 0, 0, 0, 0.85, 0, 0, 0, 0.35, 0, 0, 0],
+        snare: [0, 0, 0, 0, 0.58, 0, 0, 0, 0, 0, 0, 0, 0.62, 0, 0, 0],
+        hat: [0.16, 0, 0.18, 0, 0.16, 0, 0.2, 0, 0.16, 0, 0.18, 0, 0.16, 0, 0.22, 0.2]
+      }
+    },
+    {
+      name: '海滨微风', style: '氛围钢琴 · 68 BPM', desc: '钢琴分解和弦与柔和铺底，像深圳湾的松弛海风。', bpm: 68,
+      chords: [[53, 57, 60, 64], [50, 53, 57, 60], [46, 50, 53, 57], [48, 52, 55, 59]],
+      pad: 'soft', padVol: 0.85,
+      arp: { type: 'piano', pat: [0, 1, 2, 3, 2, 1, 2, 3, 0, 1, 2, 3, 2, 3, 1, 2], dur: 2.2, vol: 0.8, oct: 12 },
+      lead: { type: 'piano', dur: 4.5, vol: 0.55, notes: [
+        72, null, null, null, null, null, 69, null, 65, null, null, null, null, null, null, null,
+        69, null, null, null, null, null, 72, null, 74, null, null, null, null, null, null, null,
+        72, null, null, null, null, null, 69, null, 67, null, null, null, null, null, null, null,
+        65, null, null, null, null, null, 67, null, 69, null, null, null, null, null, null, null
+      ] },
+      bass: { steps: [0], offs: [0], dur: 12 },
+      drums: null
+    },
+    {
+      name: '鹏城节拍', style: '五声融合 · 108 BPM', desc: '类古筝拨弦配木鱼与轻鼓，带一点深圳本地味道。', bpm: 108,
+      chords: [[55, 59, 62, 67], [52, 55, 59, 64], [48, 52, 55, 60], [50, 54, 57, 62]],
+      pad: 'soft', padVol: 0.65,
+      keys: { type: 'guzheng', steps: [0, 3, 6, 10, 12], dur: 2.2, vol: 0.5 },
+      lead: { type: 'guzheng', dur: 2.6, vol: 0.95, notes: [
+        67, 69, 71, 74, 76, null, 74, 71, 69, null, 67, 69, 71, null, 74, null,
+        76, null, 74, 71, 69, 67, null, 69, 71, null, 69, 67, 64, null, null, null,
+        67, 69, 71, 74, 76, 79, null, 76, 74, null, 71, 74, 76, null, 74, null,
+        71, null, 69, 67, 69, 71, null, 74, 76, null, 74, 71, 67, null, null, null
+      ] },
+      bass: { steps: [0, 6, 8, 12], offs: [0, 0, 7, 0], dur: 2.0 },
+      drums: {
+        kick: [0.7, 0, 0, 0, 0, 0, 0.45, 0, 0.75, 0, 0, 0, 0, 0, 0.4, 0],
+        wood: [0.5, 0, 0, 0.32, 0, 0.42, 0.32, 0, 0.5, 0, 0, 0.32, 0, 0.42, 0.32, 0.18],
+        hat: [0.18, 0, 0.12, 0.16, 0.18, 0, 0.12, 0.18, 0.18, 0, 0.12, 0.16, 0.18, 0, 0.14, 0.18]
+      }
+    },
+  ];
+  const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
+
   const AudioBox = {
-    ctx: null, timer: null, step: 0,
-    patterns: [
-      [0, 4, 7, 12, 9, 7, 4, 2, 0, 4, 7, 11, 9, 7, 5, 4],
-      [0, 2, 5, 9, 7, 5, 2, 0, -3, 0, 4, 7, 5, 4, 2, 0],
-      [7, 4, 0, 4, 7, 9, 12, 9, 7, 4, 2, 4, 0, 2, 4, 7],
-      [0, 7, 12, 7, 5, 9, 14, 9, 3, 7, 12, 7, 2, 5, 9, 5],
-      [0, 3, 7, 10, 12, 10, 7, 3, 0, 4, 7, 12, 14, 12, 7, 4],
-      [12, 9, 5, 0, 2, 5, 7, 5, 12, 9, 7, 4, 2, 4, 5, 9],
-    ],
-    ensure() { if (this.ctx) return; const AC = window.AudioContext || window.webkitAudioContext; if (AC) { try { this.ctx = new AC(); } catch (e) {} } },
-    start() { this.ensure(); if (!this.ctx || this.timer) return; try { if (this.ctx.state === 'suspended') this.ctx.resume(); } catch (e) {} this.timer = setInterval(() => this.tick(), 300); },
-    stop() { if (this.timer) { clearInterval(this.timer); this.timer = null; } },
-    tick() {
-      const c = this.ctx; if (!c) return; const tracks = sim.settings.tracks || [];
-      const base = 220;
-      for (let i = 0; i < 6; i++) {
-        if (!tracks[i] || !this.patterns[i] || sim.settings.muted) continue;
-        const n = this.patterns[i][this.step % this.patterns[i].length];
-        const f = base * Math.pow(2, n / 12);
+    ctx: null, unlocked: false, gen: 0, timer: null, playing: false,
+    master: null, noiseBuf: null, _cur: -1, _tr: null, _step: 0, _nextTime: 0,
+    ensure() {
+      if (this.ctx) return this.ctx;
+      const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return null;
+      try { this.ctx = new AC(); } catch (e) { return null; }
+      try {
+        const len = Math.floor(this.ctx.sampleRate * 0.8); const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate); const d = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+        this.noiseBuf = buf;
+      } catch (e) {}
+      return this.ctx;
+    },
+    unlock() {
+      const c = this.ensure(); if (!c) return;
+      this.unlocked = true;
+      if (c.state === 'suspended') { try { const p = c.resume(); if (p && p.catch) p.catch(function () {}); } catch (e) {} }
+    },
+    stop() {
+      this.gen++; this.playing = false;
+      if (this.timer) { clearInterval(this.timer); this.timer = null; }
+      const c = this.ctx, m = this.master; this.master = null;
+      if (c && m) {
         try {
-          const o = c.createOscillator(), g = c.createGain();
-          o.type = i % 2 ? 'triangle' : 'sine'; o.frequency.value = f * (i > 2 ? 1 : 0.5);
-          g.gain.value = 0.0001; o.connect(g); g.connect(c.destination);
-          const t = c.currentTime;
-          g.gain.exponentialRampToValueAtTime(0.022, t + 0.04);
-          g.gain.exponentialRampToValueAtTime(0.0001, t + 0.42);
-          o.start(t); o.stop(t + 0.46);
+          const t = c.currentTime; m.gain.cancelScheduledValues(t); m.gain.setTargetAtTime(0.0001, t, 0.035);
+          setTimeout(() => { try { m.disconnect(); } catch (e) {} }, 280);
         } catch (e) {}
       }
-      this.step++;
+    },
+    play(idx) {
+      if (!this.unlocked) return;
+      const c = this.ensure(); if (!c) return;
+      idx = Math.max(0, Math.min(MUSIC_TRACKS.length - 1, idx | 0));
+      if (this.playing && this._cur === idx && this.master) return;
+      this.gen++; const gen = this.gen;
+      if (this.timer) { clearInterval(this.timer); this.timer = null; }
+      const old = this.master; this.master = null;
+      if (old) { try { const t = c.currentTime; old.gain.cancelScheduledValues(t); old.gain.setTargetAtTime(0.0001, t, 0.035); setTimeout(() => { try { old.disconnect(); } catch (e) {} }, 280); } catch (e) {} }
+      if (c.state === 'suspended') { try { const p = c.resume(); if (p && p.catch) p.catch(function () {}); } catch (e) {} }
+      const m = c.createGain(); m.gain.setValueAtTime(0.0001, c.currentTime); m.connect(c.destination);
+      try { m.gain.exponentialRampToValueAtTime(0.8, c.currentTime + 0.9); } catch (e) { m.gain.value = 0.8; }
+      this.master = m; this._cur = idx; this._tr = MUSIC_TRACKS[idx];
+      this._step = 0; this._nextTime = c.currentTime + 0.08; this.playing = true;
+      this.tick();
+      this.timer = setInterval(() => { if (this.gen === gen) this.tick(); }, 80);
+    },
+    tick() {
+      const c = this.ctx, m = this.master, tr = this._tr;
+      if (!c || !m || !tr || !this.playing) return;
+      if (c.state !== 'running') { this._nextTime = Math.max(this._nextTime, c.currentTime + 0.06); return; }
+      if (this._nextTime < c.currentTime - 0.06) this._nextTime = c.currentTime + 0.05;
+      const spb = 15 / tr.bpm; let n = 0;
+      while (this._nextTime < c.currentTime + 0.2 && n++ < 8) {
+        try { this.schedule(tr, m, this._step, this._nextTime, spb); } catch (e) {}
+        this._step++; this._nextTime += spb;
+      }
+    },
+    schedule(tr, master, step, t, spb) {
+      const bar = Math.floor(step / 16), s = step % 16; const chord = tr.chords[bar % tr.chords.length];
+      if (s === 0 && tr.pad) this._pad(master, chord, t, spb * 15.6, tr.padVol || 1, tr.pad);
+      if (tr.keys && tr.keys.steps.indexOf(s) >= 0) {
+        for (const n of chord) this._note(master, tr.keys.type || 'epiano', n + (tr.keys.oct || 0), t, spb * (tr.keys.dur || 4), 0.035 * (tr.keys.vol || 1));
+      }
+      if (tr.bass && tr.bass.steps.indexOf(s) >= 0) {
+        const k = tr.bass.steps.indexOf(s); const root = chord[0] > 52 ? chord[0] - 12 : chord[0];
+        this._bass(master, mtof(root + ((tr.bass.offs && tr.bass.offs[k]) || 0)), t, spb * (tr.bass.dur || 2.2), 0.16);
+      }
+      if (tr.lead && tr.lead.notes) {
+        const notes = tr.lead.notes; const n = notes[step % notes.length];
+        if (n != null) this._note(master, tr.lead.type, n, t, spb * (tr.lead.dur || 1.8), 0.075 * (tr.lead.vol || 1));
+      }
+      if (tr.arp) {
+        const p = tr.arp.pat[step % tr.arp.pat.length];
+        if (p >= 0) { const n = chord[p % chord.length] + 12 + (tr.arp.oct || 0); this._note(master, tr.arp.type || 'pluck', n, t, spb * (tr.arp.dur || 1.4), 0.032 * (tr.arp.vol || 1)); }
+      }
+      if (tr.drums) {
+        const d = tr.drums;
+        if (d.kick && d.kick[s] > 0) this._kick(master, t, d.kick[s]);
+        if (d.snare && d.snare[s] > 0) this._snare(master, t, d.snare[s]);
+        if (d.hat && d.hat[s] > 0) this._hat(master, t, d.hat[s]);
+        if (d.wood && d.wood[s] > 0) this._wood(master, t, d.wood[s], s);
+      }
+    },
+    _note(master, type, midi, t, dur, vol) {
+      const f = mtof(midi);
+      if (type === 'marimba') {
+        this._tone(master, 'sine', f, t, Math.min(dur, 0.55), vol);
+        this._tone(master, 'sine', f * 4, t, Math.min(dur, 0.12), vol * 0.35);
+      } else if (type === 'piano') {
+        const d = Math.max(dur, 0.9);
+        this._tone(master, 'triangle', f, t, d, vol);
+        this._tone(master, 'sine', f * 2, t, d * 0.8, vol * 0.28);
+      } else if (type === 'epiano') {
+        this._tone(master, 'sine', f, t, dur, vol);
+        this._tone(master, 'sine', f * 2, t, dur * 0.6, vol * 0.18);
+      } else if (type === 'guzheng') {
+        const d = Math.max(dur, 0.5);
+        this._tone(master, 'sawtooth', f, t, d, vol, 2600);
+        this._tone(master, 'sine', f * 2, t, Math.max(dur, 0.35), vol * 0.3);
+      } else if (type === 'pluck') {
+        this._tone(master, 'triangle', f, t, Math.max(dur, 0.35), vol, 2200);
+      } else {
+        this._tone(master, type || 'sine', f, t, dur, vol);
+      }
+    },
+    _tone(master, type, freq, t, dur, vol, cutoff) {
+      const c = this.ctx; if (!c || !(dur > 0)) return;
+      const o = c.createOscillator(), g = c.createGain();
+      o.type = type || 'sine'; o.frequency.setValueAtTime(freq, t);
+      if (cutoff) {
+        const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.setValueAtTime(cutoff, t);
+        f.frequency.exponentialRampToValueAtTime(Math.max(300, cutoff * 0.35), t + dur);
+        o.connect(f); f.connect(g);
+      } else o.connect(g);
+      const att = Math.min(0.02, Math.max(0.005, dur * 0.15));
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(Math.max(0.0006, vol), t + att);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      g.connect(master); o.start(t); o.stop(t + dur + 0.05);
+    },
+    _pad(master, notes, t, dur, volMul, kind) {
+      const c = this.ctx; if (!c) return;
+      const vol = 0.024 * (volMul || 1);
+      for (const n of notes) {
+        const f = mtof(n); const filt = c.createBiquadFilter(), g = c.createGain();
+        filt.type = 'lowpass'; filt.frequency.setValueAtTime(kind === 'night' ? 1000 : (kind === 'warm' ? 1500 : 1100), t);
+        filt.connect(g); g.connect(master);
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(vol, t + 0.55);
+        g.gain.setValueAtTime(vol, Math.max(t + 0.56, t + dur - 0.45));
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+        const dets = kind === 'night' ? [-7, 7] : [0];
+        for (const d of dets) {
+          const o = c.createOscillator(); o.type = kind === 'night' ? 'sawtooth' : (kind === 'warm' ? 'triangle' : 'sine');
+          o.frequency.setValueAtTime(f, t); if (d) o.detune.setValueAtTime(d, t);
+          o.connect(filt); o.start(t); o.stop(t + dur + 0.05);
+        }
+      }
+    },
+    _bass(master, freq, t, dur, vol) {
+      const c = this.ctx; if (!c) return;
+      const o = c.createOscillator(), g = c.createGain();
+      o.type = 'sine'; o.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(vol, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(Math.max(0.0005, vol * 0.55), t + Math.min(dur * 0.5, 0.45));
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g); g.connect(master); o.start(t); o.stop(t + dur + 0.05);
+    },
+    _kick(master, t, vel) {
+      const c = this.ctx; if (!c) return;
+      const o = c.createOscillator(), g = c.createGain();
+      o.type = 'sine'; o.frequency.setValueAtTime(140, t); o.frequency.exponentialRampToValueAtTime(46, t + 0.11);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(Math.max(0.001, 0.42 * vel), t + 0.006); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
+      o.connect(g); g.connect(master); o.start(t); o.stop(t + 0.25);
+    },
+    _noise(master, t, dur, vol, ftype, freq, q) {
+      const c = this.ctx; if (!c || !this.noiseBuf) return;
+      const src = c.createBufferSource(); src.buffer = this.noiseBuf;
+      const f = c.createBiquadFilter(); f.type = ftype; f.frequency.setValueAtTime(freq, t); if (q) f.Q.setValueAtTime(q, t);
+      const g = c.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(Math.max(0.0005, vol), t + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      src.connect(f); f.connect(g); g.connect(master); src.start(t); src.stop(t + dur + 0.03);
+    },
+    _hat(master, t, vel) { this._noise(master, t, 0.045, 0.075 * vel, 'highpass', 7200, 0.7); },
+    _snare(master, t, vel) {
+      this._noise(master, t, 0.13, 0.115 * vel, 'bandpass', 1900, 0.8);
+      this._tone(master, 'triangle', 170, t, 0.08, 0.035 * vel);
+    },
+    _wood(master, t, vel, s) {
+      const f = (s % 2 === 0) ? 660 : 520;
+      this._tone(master, 'triangle', f, t, 0.055, 0.11 * vel);
+      this._tone(master, 'sine', f * 2, t, 0.03, 0.05 * vel);
     },
   };
   function syncAudio() {
-    if (sim.settings.muted || !(sim.settings.tracks || []).some(Boolean)) AudioBox.stop(); else AudioBox.start();
+    const s = sim.settings || {};
+    if (!AudioBox.unlocked) return;
+    if (s.muted) { AudioBox.stop(); return; }
+    AudioBox.play(s.musicTrack || 0);
+  }
+  function musicStatusText() {
+    const s = sim.settings || {}; const m = MUSIC_TRACKS[s.musicTrack || 0] || MUSIC_TRACKS[0];
+    return s.muted ? '已关闭' : (m.name + ' · ' + m.style);
   }
 
   /* ---------------- 状态 ---------------- */
@@ -1053,6 +1291,7 @@
       case 'stations': title = '车站管理'; body = renderStations(); break;
       case 'stats': title = '经营统计'; body = renderStats(); break;
       case 'settings': title = '设置'; body = renderSettings(); break;
+      case 'music': title = '背景音乐'; body = renderMusic(); break;
       case 'save': title = '存档与备份'; body = renderSave(); break;
       case 'dispatch': title = ui.args.station + ' 发车'; body = renderDispatch(); break;
       case 'models': title = '选择车型'; body = renderModels(); break;
@@ -1374,6 +1613,23 @@
     return h;
   }
 
+  function renderMusic() {
+    const s = sim.settings; const cur = Math.max(0, Math.min(MUSIC_TRACKS.length - 1, s.musicTrack || 0)); const on = !s.muted;
+    let h = '<div class="sheet-sub">5 首原生合成配乐 · 无需外部音频 · 首次点击后开始播放，可在下方随时切换</div>';
+    h += '<div class="card"><button class="set-row" data-act="toggle-music"><div class="set-main"><b>背景音乐 · ' + (on ? '已开启' : '已关闭') + '</b><small>' + (on ? '正在播放：' + esc(MUSIC_TRACKS[cur].name) + ' · ' + esc(MUSIC_TRACKS[cur].style) : '点击开启；直接选择下方任意曲目也会自动开启') + '</small></div><span class="switch ' + (on ? 'on' : '') + '"></span></button></div>';
+    h += '<div class="sec">选择音乐 · ' + MUSIC_TRACKS.length + ' 首</div>';
+    MUSIC_TRACKS.forEach((m, i) => {
+      const active = i === cur;
+      h += '<button class="music-card ' + (active ? 'on' : '') + '" data-act="pick-music" data-id="' + i + '">' +
+        '<span class="mc-idx">' + (i + 1) + '</span>' +
+        '<span class="mc-main"><b>' + esc(m.name) + (active && on ? ' <i class="pill blue">播放中</i>' : active ? ' <i class="pill">已选</i>' : '') + '</b><small>' + esc(m.style) + '</small><em>' + esc(m.desc) + '</em></span>' +
+        '<span class="mc-play">' + (active && on ? '♪' : '▶') + '</span></button>';
+    });
+    h += '<div class="foot-note">曲目为浏览器实时合成：轻电子 / Lo-fi / 合成器浪潮 / 氛围钢琴 / 五声融合；切到后台或锁屏自动暂停，回到游戏继续。若手机处于静音或媒体音量为 0，请调高媒体音量。</div>';
+    h += '<button class="btn block ghost" data-act="open-settings" style="margin-top:8px">返回设置</button>';
+    return h;
+  }
+
   function renderSettings() {
     const s = sim.settings;
     let h = '<div class="sheet-sub">常规</div>';
@@ -1381,9 +1637,7 @@
     h += '<div class="card"><button class="set-row" data-act="toggle-old"><div class="set-main"><b>老玩家模式 · ' + (s.oldPlayer ? '已开启' : '已关闭') + '</b><small>跳过引导 · 线路与车型不限任务 · 开线自动配车 · 点击' + (s.oldPlayer ? '关闭' : '开启') + '</small></div><span class="switch ' + (s.oldPlayer ? 'on' : '') + '"></span></button></div>';
     h += '<div class="card"><button class="set-row" data-act="toggle-wait"><div class="set-main"><b>站点候车标识 · ' + (s.waitBadge !== false ? '已开启' : '已关闭') + '</b><small>站名右侧气泡显示候车人数（满 400 人转橙、满 900 人转红）· 站外圆环显示积压程度</small></div><span class="switch ' + (s.waitBadge !== false ? 'on' : '') + '"></span></button></div>';
     h += '<div class="card"><div class="set-main" style="padding:9px 12px 4px"><b>地图底图</b><small>在右下角地图工具条顶部的「路网 / 卫星 / 标准」按钮切换（真实路网与卫星影像为在线瓦片，无网络自动回退标准图）</small></div></div>';
-    h += '<div class="card"><button class="set-row" data-act="toggle-tracks"><div class="set-main"><b>曲目开关 · ' + s.tracks.filter(Boolean).length + '/6 开</b><small>展开 · 逐首开关</small></div><span class="arrow">' + (ui.settingsTracksOpen ? '⌃' : '›') + '</span></button>';
-    if (ui.settingsTracksOpen) { h += '<div class="settings-tracks"><div class="chips">'; for (let i = 0; i < 6; i++) h += '<button class="chip sm ' + (s.tracks[i] ? 'on' : '') + '" data-act="toggle-track" data-id="' + i + '">曲目 ' + (i + 1) + '</button>'; h += '</div><div class="meta" style="margin-top:6px">原生合成的 6 段轻音乐，无外部音频文件。</div></div>'; }
-    h += '</div>';
+    h += '<div class="card"><button class="set-row" data-act="open-music"><div class="set-main"><b>背景音乐 · ' + musicStatusText() + '</b><small>5 首原生合成配乐可选 · 点击打开音乐面板</small></div><span class="arrow">›</span></button></div>';
     h += '<div class="sheet-sub">数据与存档</div>';
     h += '<div class="card"><button class="set-row" data-act="open-save"><div class="set-main"><b>存档与备份</b><small>恢复 · 导出 · 导入</small></div><span class="arrow">›</span></button></div>';
     h += '<div class="card"><button class="set-row" data-act="restart"><div class="set-main"><b>重新开始</b><small>清空并重新开始</small></div><span class="arrow">›</span></button></div>';
@@ -1559,9 +1813,22 @@
       case 'toggle-report': sim.settings.dailyReport = !sim.settings.dailyReport; sim.save(); renderSheet(); break;
       case 'toggle-old': sim.settings.oldPlayer = !sim.settings.oldPlayer; sim.save(); renderSheet(); if (sim.settings.oldPlayer) toast('老玩家模式已开启：开线自动配车、车型全解锁'); break;
       case 'toggle-wait': sim.settings.waitBadge = sim.settings.waitBadge === false; sim.save(); renderSheet(); toast(sim.settings.waitBadge ? '已显示站点候车标识' : '已隐藏站点候车标识'); break;
-      case 'toggle-tracks': ui.settingsTracksOpen = !ui.settingsTracksOpen; renderSheet(); break;
       case 'set-mapbase': setMapBase(id); break;
-      case 'toggle-track': { const i = Number(id); sim.settings.tracks[i] = !sim.settings.tracks[i]; sim.save(); syncAudio(); renderSheet(); break; }
+      case 'open-music': openSheet('music'); break;
+      case 'pick-music': {
+        sim.settings.musicTrack = Math.max(0, Math.min(MUSIC_TRACKS.length - 1, Number(id) || 0));
+        sim.settings.muted = false; sim.save();
+        AudioBox.unlock(); syncAudio(); renderSheet(); updateHud(true);
+        toast('正在播放：' + MUSIC_TRACKS[sim.settings.musicTrack].name, 1400);
+        break;
+      }
+      case 'toggle-music': {
+        sim.settings.muted = !sim.settings.muted; sim.save();
+        if (!sim.settings.muted) AudioBox.unlock();
+        syncAudio(); renderSheet(); updateHud(true);
+        toast(sim.settings.muted ? '背景音乐已关闭' : '背景音乐已开启', 1200);
+        break;
+      }
       case 'open-save': openSheet('save'); break;
       case 'open-settings': openSheet('settings'); break;
       case 'restart': {
@@ -1661,8 +1928,8 @@
     $('speedBtn').textContent = sim.speed + 'x';
     $('speedBtn').classList.toggle('active', sim.speed > 1);
     syncMapBaseUI();
-    $('muteBtn').textContent = sim.settings.muted ? '✕' : '♪';
-    $('muteBtn').classList.toggle('active', sim.settings.muted);
+    $('muteBtn').textContent = sim.settings.muted ? '♪' : '♫';
+    $('muteBtn').classList.toggle('active', !sim.settings.muted);
     const curTask = sim.tasks.current ? sim.task(sim.tasks.current) : null;
     const focus = ui.selStation && sim.stations[ui.selStation] && sim.stations[ui.selStation].built ? ui.selStation : '深圳';
     $('tickerMain').textContent = focus + ' · ' + sim.dateString(m.day) + ' · 今日 ' + (sim.today.boarded / 10000).toFixed(1) + ' 万人 · 票款 ' + money(m.revenue);
@@ -1736,8 +2003,8 @@
     openSheet(tab);
   });
   $('settingsBtn').addEventListener('click', () => { if (ui.sheet === 'settings') closeSheet(); else openSheet('settings'); });
-  $('speedBtn').addEventListener('click', () => { const arr = [1, 2, 4, 8, 16, 32]; sim.speed = arr[(arr.indexOf(sim.speed) + 1) % arr.length]; toast('速度 ' + sim.speed + 'x（2026 全年约 ' + Math.round(365 * 3 * 60 / sim.speed / 60) + ' 分钟）', 1200); updateHud(true); });
-  $('muteBtn').addEventListener('click', () => { sim.settings.muted = !sim.settings.muted; sim.save(); syncAudio(); updateHud(true); });
+  $('speedBtn').addEventListener('click', () => { const arr = [1, 2, 4, 8, 16, 32, 64]; sim.speed = arr[(arr.indexOf(sim.speed) + 1) % arr.length]; const mins = Math.max(1, Math.round(365 * (86400 / D.PARAMS.timeScale) / 60 / sim.speed)); toast('速度 ' + sim.speed + 'x（2026 全年约 ' + mins + ' 分钟）', 1200); updateHud(true); });
+  $('muteBtn').addEventListener('click', () => { AudioBox.unlock(); if (ui.sheet === 'music') closeSheet(); else openSheet('music'); });
   $('fitBtn').addEventListener('click', () => { fitView(false); });
   $('zoomIn').addEventListener('click', () => zoomAt(W / 2, H / 2, 1.25));
   $('zoomOut').addEventListener('click', () => zoomAt(W / 2, H / 2, 0.8));
@@ -1764,7 +2031,9 @@
   $('modal').addEventListener('click', e => { if (e.target === $('modal')) $('modal').hidden = true; });
   $('boardCard').addEventListener('click', e => { if (e.target.closest('[data-act="close-board"]')) $('boardModal').hidden = true; });
   $('boardModal').addEventListener('click', e => { if (e.target === $('boardModal')) $('boardModal').hidden = true; });
-  document.addEventListener('pointerdown', () => { AudioBox.ensure(); syncAudio(); }, { once: true });
+  function unlockAudio() { AudioBox.unlock(); syncAudio(); }
+  document.addEventListener('pointerdown', unlockAudio, true);
+  document.addEventListener('touchstart', unlockAudio, { capture: true, passive: true });
   window.addEventListener('resize', () => { resize(); });
   // 无感知自动存档：页面隐藏/切后台/关闭/刷新/失焦时立即保存，运行中每 3 秒自动保存一次
   function saveNow() { try { sim.save(); } catch (e) {} }
@@ -1772,7 +2041,15 @@
   window.addEventListener('beforeunload', saveNow);
   window.addEventListener('blur', saveNow);
   try { if ('onfreeze' in document) document.addEventListener('freeze', saveNow); } catch (e) {}
-  document.addEventListener('visibilitychange', function () { if (document.hidden) saveNow(); });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) {
+      saveNow();
+      try { if (AudioBox.ctx && AudioBox.ctx.state === 'running') AudioBox.ctx.suspend(); } catch (e) {}
+    } else if (AudioBox.unlocked && !sim.settings.muted) {
+      try { if (AudioBox.ctx && AudioBox.ctx.state === 'suspended') AudioBox.ctx.resume(); } catch (e) {}
+      syncAudio();
+    }
+  });
   setInterval(function () { if (!uiPauses()) saveNow(); }, 3000);
 
   // 移动端（尤其 iOS Safari）防误触缩放：快速双击空白区域不触发页面放大；多指手势只用于地图内部缩放
