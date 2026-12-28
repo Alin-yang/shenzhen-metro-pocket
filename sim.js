@@ -308,7 +308,7 @@
       if (this.settings.oldPlayer) {
         const plan = this.computeAutoPlan();
         const item = plan.items.find(x => x.routeId === route.id);
-        if (item && item.buy > 0) this._buyTrain(route, item.buy);
+        if (item) { if (item.headwayChange) this.setRouteHeadway(route.id, item.headwayNeed); if (item.buy > 0) this._buyTrain(route, item.buy); }
       }
       return { ok: true, route };
     }
@@ -397,38 +397,77 @@
     _wan(v) { return (v / 10000).toFixed(0) + ' 万'; }
 
     /* ---------------- 自动配车 ---------------- */
+    // 高峰小时该交路单方向最大上客需求：按各站去向的首跳方向与交路停站匹配后汇总
+    _routePeak(route, factor) {
+      const L = LINE[route.lineId]; const stops = route._stops || [route.fromIdx, route.toIdx];
+      const maxCurve = P._peakCurve || (P._peakCurve = Math.max.apply(null, P.hourlyCurve));
+      const hourShare = maxCurve / 24;
+      const daily = { '1': 0, '-1': 0 };
+      for (const i of stops) {
+        const name = L.stations[i]; const st = this.stations[name];
+        if (!st.dests || !st.dests.length) continue;
+        const wDaily = DEF[name].weight * P.baseDemand * factor;
+        for (const d of st.dests) {
+          if (!d.edges || !d.edges.length) continue;
+          if (d.edges[0].line !== route.lineId) continue;
+          const hop = d.path[1] && d.path[1].name; if (!hop) continue;
+          const hopIdx = L.stations.indexOf(hop); if (hopIdx < 0) continue;
+          const step = hopIdx - i; if (step !== 1 && step !== -1) continue;
+          if (this.nextStopIdx(route, i, step) !== hopIdx) continue;
+          daily[step > 0 ? '1' : '-1'] += wDaily * d.share;
+        }
+      }
+      return Math.max(daily['1'], daily['-1']) * hourShare;
+    }
     computeAutoPlan() {
       const factor = 0.4 + 0.6 * this.sat / 100;
       const items = []; const warnings = { segments: [], platforms: [] };
       const lineWarn = {};
+      const presets = [480, 300, 180, 120];
       for (const route of this.routes) {
         if (route.closed) continue;
         const L = LINE[route.lineId]; const stops = route._stops || [route.fromIdx, route.toIdx];
-        let sum = 0;
-        for (const i of stops) { const d = DEF[L.stations[i]]; sum += d.weight * P.baseDemand * factor; }
-        const peak = sum * P.demandSharePeak * 0.65;
-        const cap = this.trainCapacity(route);
-        const hwNeed = clamp(3600 * cap / Math.max(1, peak), P.minHeadwaySec, P.maxHeadwaySec);
         const rt = this.routeRoundTripSec(route);
-        const need = Math.max(1, Math.ceil(rt / hwNeed));
+        const cap = this.trainCapacity(route);
+        const peak = this._routePeak(route, factor);
+        // 平均每位乘客乘坐的站数（均匀 OD 近似），据此估算一列车一趟能运送的人次（含座位周转）
+        const nStops = stops.length;
+        const avgRideStops = clamp((nStops + 1) / 3, 1, Math.max(1, nStops - 1));
+        const turnover = clamp((nStops - 1) / avgRideStops, 1, Math.max(1, nStops - 1));
+        const tripsPerTrain = cap * turnover;
+        const hwCap = 3600 * tripsPerTrain / Math.max(1, peak); // 满足断面客流的最大发车间隔
+        // 建议间隔：当前间隔够用则保持；不够则缩短到能承载客流的最大预设档（120/180/300/480）
+        let hwTarget = route.headway;
+        if (hwCap < hwTarget) {
+          hwTarget = presets.find(v => v <= hwCap) || P.minHeadwaySec;
+          hwTarget = clamp(hwTarget, P.minHeadwaySec, P.maxHeadwaySec);
+        }
+        // 在满足客流前提下可放宽到的最大预设间隔（间隔过密会多配不必要的车）
+        const hwRelax = clamp(presets.find(v => v <= hwCap) || P.minHeadwaySec, P.minHeadwaySec, P.maxHeadwaySec);
+        const needIfRelax = Math.max(1, Math.ceil(rt / hwRelax));
         const have = route.trains.length;
-        const deficit = Math.max(0, need - have);
         const price = this.trainPrice(route.modelId, route.consist);
+        // 若按当前间隔增配的车辆总价已超出可动用资金，则退回到满足客流的经济间隔（少买车、放宽间隔）
+        let need = Math.max(1, Math.ceil(rt / hwTarget));
+        if (need > have && hwRelax > hwTarget && needIfRelax < need && (need - have) * price > this.cash) {
+          hwTarget = hwRelax; need = needIfRelax;
+        }
+        const deficit = Math.max(0, need - have);
         const cost = deficit * price;
-        const capPerHour = need * cap * 3600 / rt;
-        const load = peak / Math.max(1, capPerHour);
-        if (load > 0.95 && deficit > 0) {
+        const load = peak / Math.max(1, (3600 / hwTarget) * tripsPerTrain);
+        if (load > 0.95) {
           for (let i = route.fromIdx; i < route.toIdx; i++) {
             const key = route.lineId + ':' + i;
             if (!lineWarn[key] || lineWarn[key].load < load) lineWarn[key] = { segId: key, lineId: route.lineId, a: L.stations[i], b: L.stations[i + 1], load, deficit };
           }
         }
+        // 站台：折返作业同时占用 ceil(折返时间 / 间隔) 个站台，再加 1 个到发缓冲
+        const needHere = Math.max(1, Math.ceil(P.turnSec / hwTarget) + 1);
         for (const idx of [route.fromIdx, route.toIdx]) {
           const name = L.stations[idx]; const st = this.stations[name];
-          const needHere = Math.ceil(need / 2);
           if (needHere > st.platforms) warnings.platforms.push({ station: name, need: needHere, platforms: st.platforms });
         }
-        items.push({ routeId: route.id, lineId: route.lineId, label: L.name + ' ' + this.routeName(route), deficit, need, have, cost, price, modelId: route.modelId, consist: route.consist, headwayNeed: Math.round(hwNeed) });
+        items.push({ routeId: route.id, lineId: route.lineId, label: L.name + ' ' + this.routeName(route), deficit, need, have, cost, price, modelId: route.modelId, consist: route.consist, headwayNeed: Math.round(hwTarget), headwayNow: route.headway, headwayChange: hwTarget !== route.headway, relaxHeadway: hwRelax, needIfRelax, load });
       }
       let left = this.cash, full = true, totalAffordCost = 0;
       for (const it of items) {
@@ -439,15 +478,17 @@
       }
       let totalCost = 0, totalDeficit = 0;
       for (const it of items) { totalCost += it.cost; totalDeficit += it.deficit; }
+      const headwayChanges = items.filter(it => it.headwayChange);
       warnings.segments = Object.values(lineWarn).sort((a, b) => b.load - a.load).slice(0, 5);
       warnings.platforms.sort((a, b) => (b.need / b.platforms) - (a.need / a.platforms));
-      return { items, warnings, totalCost, totalDeficit, totalAffordCost, canFully: full, cashAfter: this.cash - totalAffordCost };
+      return { items, warnings, totalCost, totalDeficit, totalAffordCost, canFully: full, cashAfter: this.cash - totalAffordCost, headwayChanges };
     }
     applyAutoPlan(plan) {
       const added = [];
       for (const it of plan.items) {
-        if (!it.buy) continue;
         const r = this.routeById[it.routeId]; if (!r) continue;
+        if (it.headwayChange && it.headwayNeed) this.setRouteHeadway(r.id, it.headwayNeed);
+        if (!it.buy) continue;
         const before = r.trains.length; this._buyTrain(r, it.buy);
         if (r.trains.length !== before) added.push({ routeId: r.id, n: r.trains.length - before });
       }
@@ -659,7 +700,7 @@
       for (const n of this._builtList) { const st = this.stations[n]; st.waiting = 0; st.groups = {}; st.dayGen = 0; st.dayServed = 0; }
       for (const r of this.routes) { r.departCount = Math.round(r.departCount * 0.5); r.lateCount = Math.round(r.lateCount * 0.5); r.lastDepart = { '1': -1e9, '-1': -1e9 }; }
       this.hourly = new Array(24).fill(0);
-      if (this.settings.oldPlayer) { try { const plan = this.computeAutoPlan(); if (plan.totalDeficit) this.applyAutoPlan(plan); } catch (e) {} }
+      if (this.settings.oldPlayer) { try { const plan = this.computeAutoPlan(); if (plan.totalDeficit || (plan.headwayChanges && plan.headwayChanges.length)) this.applyAutoPlan(plan); } catch (e) {} }
       this._saveStore();
     }
     consumeReport() { const r = this.lastReport; this.lastReport = null; return r; }

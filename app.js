@@ -81,7 +81,7 @@
   const ui = {
     sheet: null, args: {}, selStation: '罗湖',
     dispatch: { model: 'a6', consist: 'std', dir: null, hw: 480, service: 'local' },
-    buildGrade: 80, modelTarget: 'dispatch', modelConsist: 'std', changeRouteId: null,
+    buildGrade: 80, segGrades: {}, modelTarget: 'dispatch', modelConsist: 'std', changeRouteId: null,
     autoOpen: false, autoArmed: false,
     newLine: { lineId: null, fromIdx: 0, toIdx: 1, model: 'a6', consist: 'std', hw: 480, service: 'local' },
     stationsQuery: '', settingsTracksOpen: false, importText: '', importConfirm: '', reportShown: false, report: null,
@@ -640,20 +640,25 @@
   }
 
   function renderBuild() {
-    const grades = [80, 100, 120, 160];
     let h = '<div class="sheet-sub">资金 ' + money(sim.cash) + ' · 累计建设投入 ' + money(totalInvest()) + ' · 由已通车车站向相邻车站延伸</div>';
-    h += '<div class="sec">制式（按真实公里计价，含工期）</div><div class="chips">';
-    for (const g of grades) h += '<button class="chip ' + (ui.buildGrade === g ? 'on' : '') + '" data-act="pick-grade" data-id="' + g + '">' + g + ' 级 · ' + P.gradeCostWanPerKm[g] + '万/km</button>';
-    h += '</div><div class="foot-note">80 级适用于 80 km/h 线路；100/120 级仅用于对应快线（13/20/11/14 号线），可提升区间速度。</div>';
+    h += '<div class="sec">建设制式</div><div class="foot-note" style="margin-top:0">每条区间按本线可选制式单独选择：制式越高区间运行越快、造价越高。80 级适用于全部线路；100 / 120 级仅 11 / 13 / 14 / 20 号快线可选，其余线路设计时速 80 km/h，只能按 80 级建设。</div>';
     const list = sim.buildableSegs();
     h += '<div class="sec">可开工 ' + list.length + ' 段</div>';
     if (!list.length) h += '<div class="empty">暂无可开工区间：先延伸已通车线路，或等待在建区间完工</div>';
     for (const s of list.slice(0, 60)) {
-      const L = sim.line(s.line); const g = sim.gradesForLine(s.line).indexOf(ui.buildGrade) >= 0 ? ui.buildGrade : L.vmax;
+      const L = sim.line(s.line); const grades = sim.gradesForLine(s.line);
+      const picked = ui.segGrades[s.id]; const g = grades.indexOf(picked) >= 0 ? picked : L.vmax;
       const cost = sim.buildCost(s.id, g); const days = (s.km / P.buildKmPerDay).toFixed(2);
       const can = sim.cash >= cost; const nb = sim.stations[s.a].built ? s.b : s.a;
+      let gradeRow = '';
+      if (grades.length > 1) {
+        gradeRow = '<div class="grade-row" style="margin-top:6px">' + grades.map(gg => '<button class="chip sm ' + (gg === g ? 'on' : '') + '" data-act="seg-grade" data-id="' + s.id + '" data-g="' + gg + '">' + gg + ' 级 · ' + money(sim.buildCost(s.id, gg)) + '</button>').join('') + '</div>' +
+          '<div class="meta">按 ' + g + ' km/h 建设 · 工期 ' + days + ' 天（本线可选 ' + grades.join('/') + ' 级）</div>';
+      } else {
+        gradeRow = '<div class="meta">本线限速 ' + L.vmax + ' km/h，按 ' + g + ' 级建设' + (L.vmax > 80 ? '（支持 ' + grades.join('/') + ' 级）' : '') + ' · 工期 ' + days + ' 天</div>';
+      }
       h += '<div class="card"><div class="seg-card"><div style="flex:1;min-width:0"><div class="seg-name">' + lineTag(s.line) + ' ' + esc(s.a) + '—' + esc(s.b) + ' <span class="pill">' + g + ' 级</span></div>' +
-        '<div class="meta">' + s.km.toFixed(2) + ' km · 工期 ' + days + ' 天 · 新建 ' + esc(nb) + ' 站</div>' +
+        '<div class="meta">' + s.km.toFixed(2) + ' km · 新建 ' + esc(nb) + ' 站</div>' + gradeRow +
         '<div class="meta">开工 <b style="color:#d88600">' + money(cost) + '</b></div></div>' +
         '<button class="btn small ' + (can ? 'orange' : '') + '" data-act="build-start" data-id="' + s.id + '" ' + (can ? '' : 'disabled') + '>开工</button></div></div>';
     }
@@ -671,16 +676,21 @@
     return h;
   }
 
+  function fmtMin(sec) { return (sec / 60).toFixed(1).replace(/\.0$/, ''); }
   function autoDetail(plan) {
-    if (!plan.totalDeficit) return '<div class="meta" style="margin-top:8px">各线配车已满足当前客流，无需增开。</div>';
+    const changes = plan.headwayChanges || [];
+    if (!plan.totalDeficit && !changes.length) return '<div class="meta" style="margin-top:8px">各线配车与发车间隔已满足当前客流，无需调整。</div>';
     let h = '<div style="margin-top:10px;border-top:1px dashed #dbe5f0;padding-top:8px">';
     for (const it of plan.items) {
-      if (!it.deficit) continue;
-      h += '<div class="kv" style="margin-top:4px"><span>' + esc(it.label) + '</span><b>需 ' + it.need + ' 列 · 现有 ' + it.have + ' · 增开 ' + it.buy + '</b></div>';
+      if (!it.deficit && !it.headwayChange) continue;
+      const hwTxt = it.headwayChange ? ' · 间隔 ' + fmtMin(it.headwayNow) + '→' + fmtMin(it.headwayNeed) + ' 分钟' : '';
+      h += '<div class="kv" style="margin-top:4px"><span>' + esc(it.label) + '</span><b>需 ' + it.need + ' 列 · 现有 ' + it.have + ' · 增开 ' + it.buy + hwTxt + '</b></div>';
+      if (!it.headwayChange && it.relaxHeadway > it.headwayNow && it.needIfRelax < it.need) h += '<div class="meta">当前间隔 ' + fmtMin(it.headwayNow) + ' 分钟需 ' + it.need + ' 列；如放宽到 ' + fmtMin(it.relaxHeadway) + ' 分钟，只需 ' + it.needIfRelax + ' 列（可在「设置」里改间隔）</div>';
     }
     const buyTotal = plan.items.reduce((a, x) => a + (x.buy || 0), 0);
     const cost = plan.items.reduce((a, x) => a + (x.affordCost || 0), 0);
-    h += '<div class="meta" style="margin-top:8px">增开 ' + buyTotal + ' 列 · 约 <b style="color:#d88600">' + money(cost) + '</b> · 增开后余额 ' + money(plan.cashAfter) + (plan.canFully ? '' : '（资金有限，仅配可负担部分）') + '</div>';
+    const actTxt = buyTotal ? ('增开 ' + buyTotal + ' 列' + (changes.length ? '并调整 ' + changes.length + ' 条间隔' : '')) : ('调整 ' + changes.length + ' 条发车间隔');
+    h += '<div class="meta" style="margin-top:8px">' + (buyTotal ? '增开 ' + buyTotal + ' 列 · 约 <b style="color:#d88600">' + money(cost) + '</b> · 增开后余额 ' + money(plan.cashAfter) + (plan.canFully ? '' : '（资金有限，仅配可负担部分）') : '') + (buyTotal && changes.length ? '；' : '') + (changes.length ? '同步调整 ' + changes.length + ' 条发车间隔' : '') + '</div>';
     if (plan.warnings.segments.length) {
       h += '<div class="meta" style="color:#c9502e">容量：' + plan.warnings.segments.slice(0, 2).map(w => w.a + '—' + w.b + ' ' + Math.round(w.load * 100) + '%（已饱和）').join('；') + '</div>';
     }
@@ -688,7 +698,7 @@
       const p = plan.warnings.platforms;
       h += '<div class="meta" style="color:#c9502e">站台：' + esc(p[0].station) + ' ' + p[0].need + '/' + p[0].platforms + '（已满载）' + (p.length > 1 ? ' 等 ' + p.length + ' 处' : '') + '</div>';
     }
-    h += '<div class="btn-row"><button class="btn ' + (ui.autoArmed ? 'orange' : '') + '" data-act="auto-apply" ' + (buyTotal ? '' : 'disabled') + '>' + (ui.autoArmed ? '再次点击确认增开 ' + buyTotal + ' 列' : '确认增开 ' + buyTotal + ' 列') + '</button></div>';
+    h += '<div class="btn-row"><button class="btn ' + (ui.autoArmed ? 'orange' : '') + '" data-act="auto-apply" ' + (buyTotal || changes.length ? '' : 'disabled') + '>' + (ui.autoArmed ? '再次点击确认' + actTxt : '确认' + actTxt) + '</button></div>';
     if (ui.autoArmed) h += '<div class="meta">再次点击确认 · 点击其他按钮即取消</div>';
     h += '</div>';
     return h;
@@ -697,11 +707,12 @@
   function renderRoutes() {
     const plan = sim.computeAutoPlan(); ui.autoPlan = plan;
     const buyTotal = plan.items.reduce((a, x) => a + (x.buy || 0), 0);
+    const changeN = (plan.headwayChanges || []).length;
     let h = '<div class="sheet-sub">' + sim.routes.length + ' 条交路' + (uiPauses() ? ' · 时钟暂停' : '') + '</div>';
     h += '<button class="card tap" style="display:block;width:100%;text-align:left;background:linear-gradient(135deg,#eef4ff,#fbfdff);border-color:#c9dcff" data-act="new-line">' +
       '<div class="card-row"><div class="card-name">＋ 快速开新线</div><span class="arrow" style="color:#2f6bff">›</span></div><div class="meta">选择起点与途经站，参考已有线路设置后开通</div></button>';
-    h += '<div class="card hl"><div class="card-row"><div class="card-name">自动配车</div><span class="pill ' + (plan.totalDeficit ? (plan.canFully ? 'on' : 'orange') : 'on') + '">' + (plan.totalDeficit ? (plan.canFully ? '本次可全部配足' : '资金受限') : '运力充足') + '</span></div>' +
-      '<div class="meta">按当前客流估算，不保证最优线路' + (buyTotal ? ' · 本次可增开 ' + buyTotal + ' 列' : '') + '</div>' +
+    h += '<div class="card hl"><div class="card-row"><div class="card-name">自动配车</div><span class="pill ' + ((plan.totalDeficit || changeN) ? (plan.totalDeficit && !plan.canFully ? 'orange' : 'on') : 'on') + '">' + ((plan.totalDeficit || changeN) ? (plan.totalDeficit && !plan.canFully ? '资金受限' : (plan.totalDeficit ? '本次可全部配足' : '建议调整间隔')) : '运力充足') + '</span></div>' +
+      '<div class="meta">按当前客流与发车间隔估算' + (buyTotal ? ' · 本次可增开 ' + buyTotal + ' 列' : '') + (changeN ? ' · 建议调整 ' + changeN + ' 条间隔' : '') + '</div>' +
       '<div class="btn-row"><button class="btn soft small" data-act="auto-toggle">' + (ui.autoOpen ? '收起方案' : '查看方案') + '</button></div>' +
       (ui.autoOpen ? autoDetail(plan) : '') + '</div>';
     if (!sim.routes.length) h += '<div class="empty">还没有交路。点地图上的车站「发车」，或使用「快速开新线」。</div>';
@@ -1028,9 +1039,9 @@
       case 'auto-apply': {
         if (!ui.autoArmed) { ui.autoArmed = true; renderSheet(); return; }
         ui.autoArmed = false;
-        const plan = sim.computeAutoPlan(); const buyTotal = plan.items.reduce((a, x) => a + (x.buy || 0), 0);
-        if (!buyTotal) { toast('无需增开'); renderSheet(); return; }
-        sim.applyAutoPlan(plan); sim.save(); toast('已增开 ' + buyTotal + ' 列'); renderSheet(); updateHud();
+        const plan = sim.computeAutoPlan(); const buyTotal = plan.items.reduce((a, x) => a + (x.buy || 0), 0); const changeN = (plan.headwayChanges || []).length;
+        if (!buyTotal && !changeN) { toast('无需调整'); renderSheet(); return; }
+        sim.applyAutoPlan(plan); sim.save(); toast(buyTotal ? ('已增开 ' + buyTotal + ' 列' + (changeN ? '并调整 ' + changeN + ' 条间隔' : '')) : ('已调整 ' + changeN + ' 条间隔')); renderSheet(); updateHud();
         break;
       }
       case 'route-add': {
@@ -1049,9 +1060,10 @@
       case 'back-routes': openSheet('routes'); break;
       case 'rs-hw': sim.setRouteHeadway(ui.args.routeId, Number(id)); sim.save(); renderSheet(); break;
       case 'rs-svc': sim.setRouteService(ui.args.routeId, id); sim.save(); renderSheet(); break;
-      case 'pick-grade': ui.buildGrade = Number(id); renderSheet(); break;
+      case 'seg-grade': ui.segGrades[id] = Number(el.dataset.g); renderSheet(); break;
       case 'build-start': {
-        const s = sim.seg(id); const L = sim.line(s.line); const g = sim.gradesForLine(s.line).indexOf(ui.buildGrade) >= 0 ? ui.buildGrade : L.vmax;
+        const s = sim.seg(id); const L = sim.line(s.line); const grades = sim.gradesForLine(s.line);
+        const picked = ui.segGrades[id]; const g = grades.indexOf(picked) >= 0 ? picked : L.vmax;
         const res = sim.startBuild(id, g);
         if (res.ok) { sim.save(); toast(res.msg); } else toast(res.msg);
         renderSheet(); updateHud(); break;

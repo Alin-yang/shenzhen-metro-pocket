@@ -242,6 +242,8 @@ h1, h2, h3, h4, p { margin: 0; }
 /* ---------- 建设 ---------- */
 .seg-card { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .seg-card .seg-name { font-size: 13px; font-weight: 800; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.grade-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.grade-row .chip.sm { padding: 3px 8px; font-size: 10.5px; }
 
 /* ---------- 大屏 ---------- */
 .modal.board-modal { background: #0c1422; align-items: stretch; padding: 0; overflow-y: auto; backdrop-filter: none; z-index: 85; }
