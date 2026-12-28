@@ -273,6 +273,8 @@
   function drawTrains() {
     for (const rid in VIS) {
       const r = sim.route(rid); if (!r) continue;
+      const opSt = sim.lineStatus ? sim.lineStatus(r.lineId) : { open: true, tail: false };
+      if (!opSt.open && !opSt.tail) continue; // 非运营时段：列车回库，线路不显示运行列车
       const L = sim.line(r.lineId); const b = VIS[rid];
       if (!b.tr.length) continue;
       const model = sim.model(r.modelId); const cars = r.consist === 'long' && model.longOk ? 8 : model.cars;
@@ -460,7 +462,7 @@
     // 站内列车（停靠折返）统计
     const parkedMap = {};
     for (const t of sim.trains) {
-      if (t.state !== 'TURN' && t.state !== 'IDLE') continue;
+      if (t.state !== 'TURN') continue;
       const r = sim.routeById[t.routeId]; if (!r) continue;
       const nm = sim.line(r.lineId).stations[t.cur]; parkedMap[nm] = (parkedMap[nm] || 0) + 1;
     }
@@ -889,6 +891,15 @@
     return h;
   }
 
+  function opBrief(lineId) {
+    const op = (sim.line(lineId) || {}).op; if (!op) return '';
+    return sim.hhmm(op.out[0]) + '–' + sim.hhmm(op.out[1]);
+  }
+  function opDetail(lineId) {
+    const L = sim.line(lineId); const op = L && L.op; if (!op) return '';
+    const n = L.stations; const a = n[0], b = n[n.length - 1]; const seg = w => sim.hhmm(w[0]) + '–' + sim.hhmm(w[1]);
+    return '往' + b + ' ' + seg(op.out) + ' · 往' + a + ' ' + seg(op.in);
+  }
   function renderRoutes() {
     const plan = sim.computeAutoPlan(); ui.autoPlan = plan;
     const buyTotal = plan.items.reduce((a, x) => a + (x.buy || 0), 0);
@@ -906,10 +917,11 @@
       const trains = r.trains.map(id => sim.trainById[id]).filter(Boolean);
       const load = trains.reduce((a, t) => a + (t.load || 0), 0); const cap = trains.length * sim.trainCapacity(r);
       const bench = r.benchmark && sim.trainById[r.benchmark];
+      const opSt = sim.lineStatus ? sim.lineStatus(r.lineId) : { open: true };
       h += '<div class="card">' +
-        '<div class="card-row"><div class="card-name">' + lineTag(r.lineId) + ' ' + esc(sim.routeName(r)) + (r.service === 'express' ? ' <span class="pill orange">大站快车</span>' : '') + (bench ? ' <span class="pill blue">标杆 ' + bench.id + '</span>' : '') + '</div>' +
+        '<div class="card-row"><div class="card-name">' + lineTag(r.lineId) + ' ' + esc(sim.routeName(r)) + (r.service === 'express' ? ' <span class="pill orange">大站快车</span>' : '') + (bench ? ' <span class="pill blue">标杆 ' + bench.id + '</span>' : '') + (opSt.open ? '' : ' <span class="pill off">已收车</span>') + '</div>' +
         '<span class="pill">' + r.trains.length + ' 列</span></div>' +
-        '<div class="meta">运营 ' + sp + ' km/h · 间隔 ' + Math.round(r.headway / 60) + ' 分钟 · 今日载客 ' + Math.round(r.boarded) + ' 人</div>' +
+        '<div class="meta">运营 ' + sp + ' km/h · 间隔 ' + Math.round(r.headway / 60) + ' 分钟 · 首末班 ' + opBrief(r.lineId) + ' · 今日载客 ' + Math.round(r.boarded) + ' 人</div>' +
         '<div class="kv-grid"><div class="kv"><span>车上 / 定员</span><b>' + Math.round(load) + ' / ' + cap + ' 人</b></div>' +
         '<div class="kv"><span>列车编组</span><b>' + (r.consist === 'long' ? '长编组' : '标准编组') + ' · ' + sim.model(r.modelId).name.replace('列车', '') + '</b></div></div>' +
         '<div class="btn-row"><button class="btn soft small" data-act="route-add" data-id="' + r.id + '">增开</button>' +
@@ -934,6 +946,7 @@
     let h = '<div class="sheet-sub">选择起点与途经站，确认车型与时刻后开通</div><div class="sec">选择线路</div><div class="chips">';
     for (const id of ids) { const l = sim.line(id); h += '<button class="chip ' + (nl.lineId === id ? 'on' : '') + '" data-act="nl-line" data-id="' + id + '"><span class="dot" style="background:' + l.color + '"></span>' + l.name + ' ' + l.nick + '</button>'; }
     h += '</div>';
+    h += '<div class="meta" style="margin:2px 2px 0">运营时间（深圳地铁工作日时刻）：' + opDetail(nl.lineId) + '</div>';
     h += '<div class="sec">起点站 / 终点站</div><div class="consist-row">';
     h += '<div class="consist"><b style="font-size:11px;color:#7c8b9d;font-weight:600">起点站</b><select id="nlFrom" data-change="nl-from" style="width:100%;margin-top:4px;border:0;background:transparent;font-size:13px;font-weight:800;outline:none">' + builtIdx.map(i => '<option value="' + i + '" ' + (i === nl.fromIdx ? 'selected' : '') + '>' + L.stations[i] + '</option>').join('') + '</select></div>';
     h += '<div class="consist"><b style="font-size:11px;color:#7c8b9d;font-weight:600">终点站</b><select id="nlTo" data-change="nl-to" style="width:100%;margin-top:4px;border:0;background:transparent;font-size:13px;font-weight:800;outline:none">' + builtIdx.map(i => '<option value="' + i + '" ' + (i === nl.toIdx ? 'selected' : '') + '>' + L.stations[i] + '</option>').join('') + '</select></div></div>';
@@ -952,6 +965,7 @@
     const L = sim.line(r.lineId);
     const builtIdx = []; for (let i = 0; i < L.stations.length; i++) if (sim.stations[L.stations[i]].built) builtIdx.push(i);
     let h = '<div class="sheet-sub">' + lineTag(r.lineId) + ' ' + esc(sim.routeName(r)) + ' · 在跑 ' + r.trains.length + ' 列</div>';
+    h += '<div class="card" style="margin-bottom:8px"><div class="meta" style="margin:0">运营时间（深圳地铁工作日时刻）：' + opDetail(r.lineId) + '。首班前与末班后列车回库停运，不载客；次日首班恢复。</div></div>';
     h += '<div class="sec">运行区间</div><div class="consist-row"><div class="consist"><b style="font-size:11px;color:#7c8b9d;font-weight:600">起点站</b><select data-change="rs-from" style="width:100%;margin-top:4px;border:0;background:transparent;font-size:13px;font-weight:800">' + builtIdx.map(i => '<option value="' + i + '" ' + (i === r.fromIdx ? 'selected' : '') + '>' + L.stations[i] + '</option>').join('') + '</select></div><div class="consist"><b style="font-size:11px;color:#7c8b9d;font-weight:600">终点站</b><select data-change="rs-to" style="width:100%;margin-top:4px;border:0;background:transparent;font-size:13px;font-weight:800">' + builtIdx.map(i => '<option value="' + i + '" ' + (i === r.toIdx ? 'selected' : '') + '>' + L.stations[i] + '</option>').join('') + '</select></div></div>';
     h += '<div class="foot-note">修改区间会立即使列车回到两端重新发车；用于把交路延长到新铺通的站。</div>';
     h += '<div class="sec">发车间隔</div><div class="chips">' + [120, 180, 300, 480].map(v => '<button class="chip ' + (r.headway === v ? 'on' : '') + '" data-act="rs-hw" data-id="' + v + '">' + (v / 60) + ' 分钟</button>').join('') + '</div>';

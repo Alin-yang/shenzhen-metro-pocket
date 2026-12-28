@@ -4,7 +4,7 @@ const path = require('path');
 const OFFICIAL = require('./official_lines.js');
 const old = require('../data.js');
 const OLD = {};
-old.STATIONS.list.forEach(s => { OLD[s.name] = { lat: s.lat, lng: s.lng, weight: s.weight, type: s.type }; });
+(old.STATIONS_LIST || old.STATIONS.list).forEach(s => { OLD[s.name] = { lat: s.lat, lng: s.lng, weight: s.weight, type: s.type }; });
 
 const ANCHORS = {
   // 2号线
@@ -67,6 +67,7 @@ function coordOf(name, line) {
   return [lat, lng];
 }
 
+const toSec = s => { const p = String(s).split(':'); return (+p[0]) * 3600 + (+p[1]) * 60; };
 const lines = [];
 const stMap = {};
 
@@ -96,6 +97,7 @@ for (const def of OFFICIAL) {
     id: def.id, no: def.no, name: def.name, nick: def.nick,
     color: def.color, colorName: def.colorName, vmax: def.vmax, consist: def.consist,
     km: realKm, stations: names, segKm,
+    op: def.op ? { out: def.op.out.map(toSec), in: def.op.in.map(toSec) } : null,
   });
 }
 
