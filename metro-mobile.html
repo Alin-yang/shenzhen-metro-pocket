@@ -458,6 +458,34 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   D.LINES.forEach(l => { for (let i = 0; i < l.segKm.length; i++) SEGDEF[l.id + ':' + i] = { id: l.id + ':' + i, line: l.id, i, a: l.stations[i], b: l.stations[i + 1], km: l.segKm[i] }; });
   const LINELIST = D.LINES.map(l => l.id); const LINEIDX = {}; LINELIST.forEach((id, i) => { LINEIDX[id] = i; });
   const LONG_FACTOR = 1.333;
+  // ---------------- 通勤潮汐模型：早高峰居住区 → 就业区，晚高峰就业区 → 居住区 ----------------
+  // 各小时方向耦合强度（0–23 时；6–10 时为早高峰，16–21 时为晚高峰）
+  const MORNING_W = [0, 0, 0, 0, 0, 0.08, 0.45, 0.95, 1, 0.72, 0.25, 0.05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  const EVENING_W = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.08, 0.45, 0.92, 1, 0.8, 0.42, 0.15, 0.04, 0];
+  const PROFILE = {};
+  (function buildProfiles() {
+    for (const n in DEF) {
+      const t = String(DEF[n].type || '').split(',');
+      const has = k => t.indexOf(k) >= 0;
+      const home = Math.min(1.2, (has('res') ? 1.0 : 0) + (has('hub') ? 0.35 : 0) + (has('com') ? 0.25 : 0) + (has('cbd') ? 0.08 : 0));
+      const job = Math.min(1.2, (has('cbd') ? 1.0 : 0) + (has('com') ? 0.75 : 0) + (has('hub') ? 0.5 : 0) + (has('res') ? 0.08 : 0));
+      const resCore = has('res') ? 1 : 0, cbdCore = has('cbd') ? 1 : 0;
+      PROFILE[n] = {
+        home, job, resCore, cbdCore,
+        mo: Math.max(0.08, 1 + 1.15 * home - 0.95 * cbdCore), // 早高峰出发强度：居住区高、CBD 低
+        eo: Math.max(0.08, 1 + 1.15 * job - 0.65 * resCore),  // 晚高峰出发强度：就业区高、纯居住区低
+        md: Math.max(0.18, 1 + 1.35 * job - 0.55 * resCore),  // 早高峰目的地吸引：就业区高
+        ed: Math.max(0.15, 0.45 + 1.55 * resCore + 0.55 * home - 0.25 * cbdCore), // 晚高峰目的地吸引：纯居住区高、商办枢纽低
+        avg: 1,
+      };
+    }
+    // 按小时曲线做日加权归一：潮汐只改变方向与时段分布，不改变各站全天总量
+    for (const n in PROFILE) {
+      const p = PROFILE[n]; let num = 0, den = 0;
+      for (let h = 0; h < 24; h++) { const w = P.hourlyCurve[h] || 0; num += (1 + (p.mo - 1) * (MORNING_W[h] || 0) + (p.eo - 1) * (EVENING_W[h] || 0)) * w; den += w; }
+      p.avg = (num / (den || 1)) || 1;
+    }
+  })();
   const SAVE_KEY = 'pmetro.save.v1';
 
   class MinHeap {
@@ -499,7 +527,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       this.counters = { route: 1, train: 1 };
       this.settings = { dailyReport: true, oldPlayer: false, muted: false, waitBadge: true, tracks: [true, false, false, false, false, false] };
       this.lastReport = null; this._satT = -1;
-      this._builtList = []; this._builtKm = 0; this._building = new Set();
+      this._builtList = []; this._builtKm = 0; this._building = new Set(); this._shareHour = -1;
       this._buildDone('L1:0', true);
       this.stations['罗湖'].built = true; this.stations['国贸'].built = true;
       this.tasks.current = D.TASKS[0].id;
@@ -572,11 +600,32 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       for (let oi = 0; oi < N; oi++) {
         const st = this.stations[names[oi]];
         st.dests = this._computeDests(oi, net);
+        st._wHour = -1; st._shares = null; st._originF = 1;
         const valid = {}; st.dests.forEach(d => { valid[d.name] = 1; });
         let sum = 0;
         for (const k in st.groups) { if (valid[k]) sum += st.groups[k]; else delete st.groups[k]; }
         st.waiting = sum;
       }
+      this._shareHour = -1;
+    }
+    // 按当前小时刷新各站出发强度与去向份额（早/晚高峰方向不同）
+    _refreshHourShares(hour) {
+      const m = MORNING_W[hour] || 0, e = EVENING_W[hour] || 0;
+      for (const n of this._builtList) {
+        const st = this.stations[n]; const ds = st.dests; if (!ds || !ds.length) continue;
+        const p = PROFILE[n];
+        st._originF = Math.max(0.05, (1 + (p.mo - 1) * m + (p.eo - 1) * e) / p.avg);
+        const sc = []; let tot = 0;
+        for (const d of ds) {
+          const q = d.prof || PROFILE[d.name];
+          const attr = Math.max(0.15, 1 + (q.md - 1) * m + (q.ed - 1) * e);
+          const v = Math.max(1e-6, (d.weight || 1) * attr / (1 + d.time / 1800));
+          sc.push(v); tot += v;
+        }
+        st._shares = sc.map(v => v / tot);
+        for (let i = 0; i < ds.length; i++) ds[i].share = st._shares[i];
+      }
+      this._shareHour = hour;
     }
 
     _computeDests(oi, net) {
@@ -625,23 +674,28 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       const cands = [];
       for (let si = 0; si < N; si++) {
         if (si === oi || best[si] === Infinity || best[si] > 7200) continue;
-        const w = DEF[names[si]].weight;
-        cands.push({ si, name: names[si], time: best[si], score: w / (1 + best[si] / 1800) });
+        const nm = names[si]; const wgt = DEF[nm].weight; const pr = PROFILE[nm];
+        const near = 1 + best[si] / 1800;
+        cands.push({ si, name: nm, time: best[si], wgt, base: wgt / near, job: wgt * pr.md / near, home: wgt * pr.ed / near });
       }
-      cands.sort((a, b) => b.score - a.score);
-      const top = cands.slice(0, 3); const sum = top.reduce((a, c) => a + c.score, 0) || 1;
-      return top.map(c => {
-        const steps = []; let s = bestS[c.si]; let guard = 0;
-        while (s >= 0 && guard++ < 400) {
-          const fromState = prev[s]; const toIdx = s >> 5, li = s & 31;
+      const pick = (key, k) => cands.slice().sort((a, b) => b[key] - a[key]).slice(0, k);
+      const chosen = [];
+      const add = arr => { for (const c of arr) { if (!chosen.some(x => x.si === c.si)) chosen.push(c); } };
+      add(pick('base', 2)); add(pick('job', 3)); add(pick('home', 3));
+      if (chosen.length > 7) chosen.sort((a, b) => Math.max(b.base, b.job, b.home) - Math.max(a.base, a.job, a.home)).splice(7);
+      const sumBase = chosen.reduce((acc, c) => acc + c.base, 0) || 1;
+      return chosen.map(c => {
+        const steps = []; let st = bestS[c.si]; let guard = 0;
+        while (st >= 0 && guard++ < 400) {
+          const fromState = prev[st]; const toIdx = st >> 5, li = st & 31;
           const fromIdx = fromState === -2 ? oi : (fromState >> 5);
           const km = pair.get((fromIdx * 512 + toIdx) * 32 + li) || 0;
           steps.unshift({ toIdx, line: LINELIST[li], km });
-          if (fromState === -2) break; s = fromState;
+          if (fromState === -2) break; st = fromState;
         }
         const path = [{ name: names[oi], line: null }]; const edges = [];
-        for (const st of steps) { path.push({ name: names[st.toIdx], line: st.line }); edges.push({ line: st.line, km: st.km }); }
-        return { name: c.name, time: c.time, w: c.score, share: c.score / sum, path, edges, dest: c.name };
+        for (const stp of steps) { path.push({ name: names[stp.toIdx], line: stp.line }); edges.push({ line: stp.line, km: stp.km }); }
+        return { name: c.name, time: c.time, w: c.base, weight: c.wgt, prof: PROFILE[c.name], share: c.base / sumBase, path, edges, dest: c.name };
       });
     }
 
@@ -891,6 +945,9 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     /* ---------------- 自动配车 ---------------- */
     // 高峰小时该交路单方向最大上客需求：按各站去向的首跳方向与交路停站匹配后汇总
     _routePeak(route, factor) {
+      const hr = Math.floor(((this.dayTime + 21600) % 86400) / 3600);
+      if (this._shareHour !== hr) this._refreshHourShares(hr);
+      const mw = MORNING_W[hr] || 0, ew = EVENING_W[hr] || 0;
       const L = LINE[route.lineId]; const stops = route._stops || [route.fromIdx, route.toIdx];
       const maxCurve = P._peakCurve || (P._peakCurve = Math.max.apply(null, P.hourlyCurve));
       const hourShare = maxCurve / 24;
@@ -898,7 +955,9 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       for (const i of stops) {
         const name = L.stations[i]; const st = this.stations[name];
         if (!st.dests || !st.dests.length) continue;
-        const wDaily = DEF[name].weight * P.baseDemand * factor;
+        const pf = PROFILE[name];
+        const oF = Math.max(0.05, (1 + (pf.mo - 1) * mw + (pf.eo - 1) * ew) / pf.avg);
+        const wDaily = DEF[name].weight * P.baseDemand * factor * oF;
         for (const d of st.dests) {
           if (!d.edges || !d.edges.length) continue;
           if (d.edges[0].line !== route.lineId) continue;
@@ -992,17 +1051,21 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       if (this.dayTime >= 64800) return;
       const clockHour = Math.floor(((this.dayTime + 21600) % 86400) / 3600);
       const curve = P.hourlyCurve[clockHour] || 0; if (curve <= 0) return;
+      if (this._shareHour !== clockHour) this._refreshHourShares(clockHour);
       const factor = 0.4 + 0.6 * this.sat / 100;
       for (const n of this._builtList) {
         const st = this.stations[n]; if (!st.dests.length) continue;
-        const daily = DEF[n].weight * P.baseDemand * factor;
+        // 出发强度随站点属性与时段变化（早高峰居住区多、晚高峰就业区多），日总量已归一
+        const daily = DEF[n].weight * P.baseDemand * factor * (st._originF || 1);
         const add = daily / 86400 * dt * curve;
         if (add <= 0) continue;
         const cap = this.capOf(n);
         if (st.waiting >= cap - 1e-6) { st.denied += add; this.today.denied += add; continue; }
         const room = cap - st.waiting; let placed = 0;
-        for (const d of st.dests) {
-          let q = add * d.share;
+        const shares = st._shares || null;
+        for (let di = 0; di < st.dests.length; di++) {
+          const d = st.dests[di];
+          let q = add * (shares ? shares[di] : d.share);
           if (placed + q > room) q = Math.max(0, room - placed);
           if (q <= 0) continue;
           st.groups[d.name] = (st.groups[d.name] || 0) + q;
@@ -1218,7 +1281,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
         if (LINE[r.lineId].stations[t.cur] === name) parked++;
       }
       const serveRate = st.dayGen > 0 ? clamp(st.dayServed / st.dayGen, 0, 1) : 1;
-      return { name, def: d, built: st.built, platforms: st.platforms, maxPlatforms: P.maxPlatforms[d.tier], cap, waiting: Math.round(st.waiting), waitingExact: st.waiting, ratio, parked, serveRate, demand: Math.round(d.weight * P.baseDemand * (0.4 + 0.6 * this.sat / 100)), denied: st.denied, tier: d.tier, expandCost: this.platformExpandCost(name), groups: st.groups, dests: st.dests };
+      return { name, def: d, built: st.built, platforms: st.platforms, maxPlatforms: P.maxPlatforms[d.tier], cap, waiting: Math.round(st.waiting), waitingExact: st.waiting, ratio, parked, serveRate, demand: Math.round(d.weight * P.baseDemand * (0.4 + 0.6 * this.sat / 100) * (st._originF || 1)), denied: st.denied, tier: d.tier, expandCost: this.platformExpandCost(name), groups: st.groups, dests: st.dests };
     }
     stationArrivals(name, limit) {
       limit = limit || 12; const out = [];
