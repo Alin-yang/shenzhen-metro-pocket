@@ -14,6 +14,77 @@
     del(k) { try { localStorage.removeItem(k); } catch (e) {} },
   };
 
+  /* ---- 无感知自动存档：localStorage 同步主档（含备份轮换）+ IndexedDB 异步镜像/恢复 ---- */
+  const SaveDB = (function () {
+    const DB_NAME = 'pmetro_store', STORE = 'kv';
+    let dbp = null;
+    function open() {
+      if (!('indexedDB' in window)) return Promise.reject(new Error('no-idb'));
+      if (!dbp) dbp = new Promise(function (res, rej) {
+        try {
+          const req = indexedDB.open(DB_NAME, 1);
+          req.onupgradeneeded = function () { try { req.result.createObjectStore(STORE); } catch (e) {} };
+          req.onsuccess = function () { res(req.result); };
+          req.onerror = function () { rej(req.error || new Error('idb-open')); };
+          req.onblocked = function () { rej(new Error('idb-blocked')); };
+        } catch (e) { rej(e); }
+      });
+      return dbp;
+    }
+    function put(key, val) {
+      return open().then(function (db) {
+        return new Promise(function (res, rej) {
+          try {
+            const tx = db.transaction(STORE, 'readwrite'); tx.objectStore(STORE).put(val, key);
+            tx.oncomplete = function () { res(true); }; tx.onerror = function () { rej(tx.error); }; tx.onabort = function () { rej(tx.error); };
+          } catch (e) { rej(e); }
+        });
+      }).catch(function () { return false; });
+    }
+    function get(key) {
+      return open().then(function (db) {
+        return new Promise(function (res, rej) {
+          try { const tx = db.transaction(STORE, 'readonly'); const rq = tx.objectStore(STORE).get(key); rq.onsuccess = function () { res(rq.result); }; rq.onerror = function () { rej(rq.error); }; } catch (e) { rej(e); }
+        });
+      }).catch(function () { return null; });
+    }
+    return { put: put, get: get };
+  })();
+  let _idbTimer = null, _idbPending = null, _warnedStorage = false;
+  sim.onSave = function (json) {
+    _idbPending = json;
+    if (_idbTimer) return;
+    _idbTimer = setTimeout(function () {
+      _idbTimer = null; const j = _idbPending; _idbPending = null;
+      if (j) SaveDB.put('autosave', j);
+    }, 300);
+  };
+  sim.onSaveError = function () {
+    if (_warnedStorage) return; _warnedStorage = true;
+    setTimeout(function () { try { toast('当前浏览器无法写入本地存储（无痕模式或存储受限），进度可能无法保留，建议退出无痕模式', 3600); } catch (e) {} }, 0);
+  };
+  // 启动时核对 IndexedDB 镜像：localStorage 丢失/落后（如 iOS 存储清理、清理缓存、无痕模式切换）时自动接上最新进度
+  function recoverFromIDB() {
+    if (!('indexedDB' in window)) return;
+    SaveDB.get('autosave').then(function (raw) {
+      if (!raw || typeof raw !== 'string') return;
+      let dbAt = 0; try { const o = JSON.parse(raw); dbAt = (o && typeof o.savedAt === 'number') ? o.savedAt : 0; } catch (e) { return; }
+      if (!dbAt) return;
+      let curAt = 0; const curRaw = LS.get(AUTO);
+      if (curRaw) { try { curAt = JSON.parse(curRaw).savedAt || 0; } catch (e) { curAt = 0; } }
+      const hadLocal = (sim._loadInfo === 'main' || sim._loadInfo === 'backup');
+      const knownAt = Math.max(curAt, sim._savedAt || 0);
+      // 启动时本地无有效存档（首次/被清理/损坏）→ 镜像有档即恢复；本地有效时仅当镜像明显更新才采用
+      if (hadLocal && dbAt <= knownAt + 1500) return;
+      if (!hadLocal && !dbAt) return;
+      try {
+        sim.loadState(raw); sim.save(); updateHud(true); fitView(false, true);
+        if (ui.sheet) renderSheet();
+        toast('已从本地备份恢复进度 · 第 ' + sim.day + ' 天', 2400);
+      } catch (e) { /* 镜像也损坏：忽略 */ }
+    });
+  }
+
   /* ---------------- 工具函数 ---------------- */
   function fm(v) {
     v = Math.round(v); const a = Math.abs(v);
@@ -1326,7 +1397,7 @@
     return h;
   }
   function renderSave() {
-    let h = '<div class="sheet-sub">自动存档 + 备份 + 3 个手动槽位；导出文本可跨设备备份</div>';
+    let h = '<div class="sheet-sub">进度全自动保存、无需手动操作：每次操作、每 3 秒、切到后台或关闭页面时写入本机（主档 + 备份 + 本地数据库镜像），刷新或版本更新后自动接上。下方手动槽位与导出仅作额外备份。</div>';
     h += slotRow('自动存档', AUTO, false);
     h += slotRow('上一次自动备份', BACKUP, false);
     for (let i = 1; i <= 3; i++) h += slotRow('手动槽位 ' + i, 'pmetro.slot' + i, true);
@@ -1637,15 +1708,24 @@
   $('boardModal').addEventListener('click', e => { if (e.target === $('boardModal')) $('boardModal').hidden = true; });
   document.addEventListener('pointerdown', () => { AudioBox.ensure(); syncAudio(); }, { once: true });
   window.addEventListener('resize', () => { resize(); });
-  window.addEventListener('pagehide', () => { try { sim.save(); } catch (e) {} });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) { try { sim.save(); } catch (e) {} } });
-  setInterval(() => { if (!uiPauses()) { try { sim.save(); } catch (e) {} } }, 10000);
+  // 无感知自动存档：页面隐藏/切后台/关闭/刷新/失焦时立即保存，运行中每 3 秒自动保存一次
+  function saveNow() { try { sim.save(); } catch (e) {} }
+  window.addEventListener('pagehide', saveNow);
+  window.addEventListener('beforeunload', saveNow);
+  window.addEventListener('blur', saveNow);
+  try { if ('onfreeze' in document) document.addEventListener('freeze', saveNow); } catch (e) {}
+  document.addEventListener('visibilitychange', function () { if (document.hidden) saveNow(); });
+  setInterval(function () { if (!uiPauses()) saveNow(); }, 3000);
 
   /* ---------------- 启动 ---------------- */
   resize();
   updateHud(true);
   syncAudio();
   requestAnimationFrame(loop);
+  // 申请持久化存储（Android Chrome / 支持的浏览器可降低被系统清理概率）
+  try { if (navigator.storage && navigator.storage.persist) { navigator.storage.persist().catch(function () {}); } } catch (e) {}
+  // 启动即核对 IndexedDB 镜像，必要时无缝恢复
+  try { recoverFromIDB(); } catch (e) {}
   // 首次进入：若完全没有运行中的交路，提示玩家点罗湖
   if (!sim.routes.length) { ui.selStation = '罗湖'; }
 })();

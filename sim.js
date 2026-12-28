@@ -41,6 +41,8 @@
     }
   })();
   const SAVE_KEY = 'pmetro.save.v1';
+  const SAVE_BACKUP_KEY = 'pmetro.save.backup';
+  const SAVE_CORRUPT_KEY = 'pmetro.save.corrupt';
 
   class MinHeap {
     constructor() { this.a = []; }
@@ -52,12 +54,25 @@
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-25a';
-      this.speed = 1; this.paused = false;
+      this.build = '2026-12-28b';
+      this.speed = 1; this.paused = false; this._saveBroken = false;
       const raw = opts.loadSave === false ? null : this._readStore();
+      this._loadInfo = 'none'; this._savedAt = 0;
       this.reset(true);
-      if (raw) { try { this.loadState(raw); } catch (e) { console.warn('存档读取失败，使用新档', e); this.reset(); } }
-      else this._saveStore();
+      if (raw) {
+        let ok = false;
+        try { this.loadState(raw); ok = true; this._loadInfo = 'main'; } catch (e) { console.warn('主存档读取失败，尝试备份', e); }
+        if (!ok) {
+          const bk = this._readStore(SAVE_BACKUP_KEY);
+          if (bk) { try { this.loadState(bk); ok = true; this._loadInfo = 'backup'; } catch (e2) { console.warn('备份存档读取失败', e2); } }
+        }
+        if (!ok) {
+          this._loadInfo = 'corrupt';
+          // 两份都读不出：保留损坏现场，先以新档启动，不覆盖备份（后续可由 IndexedDB 镜像恢复）
+          try { const ls = this._store(); if (ls) ls.setItem(SAVE_CORRUPT_KEY, String(raw).slice(0, 200000)); } catch (e3) {}
+          this.reset(true); // 读档可能已改到一半：回到干净新档（不写盘、不覆盖原主档）
+        }
+      } else this._saveStore();
     }
 
     /* ---------------- 初始状态 ---------------- */
@@ -956,53 +971,190 @@
           routes: this.routes.map(r => ({ id: r.id, lineId: r.lineId, fromIdx: r.fromIdx, toIdx: r.toIdx, modelId: r.modelId, consist: r.consist, headway: r.headway, service: r.service, first: r.first, last: r.last, trains: r.trains, departCount: r.departCount, lateCount: r.lateCount, lastDepart: r.lastDepart, boarded: r.boarded, rev: r.rev, createdDay: r.createdDay, benchmark: r.benchmark })),
           trains: this.trains.map(t => ({ id: t.id, routeId: t.routeId, modelId: t.modelId, consist: t.consist, capacity: t.capacity, cur: t.cur, toIdx: t.toIdx, dir: t.dir, state: t.state, timer: t.timer, progress: t.progress, segId: t.segId, runTime: t.runTime, onboard: t.onboard, load: t.load })),
           stations: st, segs: sg, tasks: this.tasks, today: this.today, history: this.history,
-          cumulative: this.cumulative, counters: this.counters, settings: this.settings,
+          cumulative: this.cumulative, counters: this.counters, settings: this.settings, hourly: this.hourly,
         },
       });
     }
     loadState(raw) {
       const o = typeof raw === 'string' ? JSON.parse(raw) : raw;
-      if (!o || !o.state) throw new Error('无效存档');
+      if (!o || typeof o !== 'object' || !o.state || typeof o.state !== 'object') throw new Error('无效存档');
       if (o.v > 1) throw new Error('存档版本过高');
       const s = o.state;
-      this.day = s.day; this.dayTime = s.dayTime; this.simTime = s.simTime || 0; this.cash = s.cash; this.sat = s.sat || 100;
-      this.routes = (s.routes || []).map(r => Object.assign({ closed: false, benchmark: null }, r));
-      this.routeById = {}; this.routes.forEach(r => { this.routeById[r.id] = r; this._buildStops(r); });
-      this.trains = (s.trains || []).map(t => Object.assign({ _lastBoard: 0, _lastAlight: 0, progress: 0 }, t));
-      this.trainById = {}; this.trains.forEach(t => { this.trainById[t.id] = t; });
+      const num = (v, d) => (typeof v === 'number' && isFinite(v)) ? v : d;
+      const int = (v, d) => Math.round(num(v, d));
+      const clampN = (v, a, b, d) => Math.min(b, Math.max(a, num(v, d)));
+      this._savedAt = num(o.savedAt, 0);
+      this.day = Math.max(1, int(s.day, 1));
+      this.dayTime = clampN(s.dayTime, 0, 86399.999, 0);
+      this.simTime = Math.max(0, num(s.simTime, 0));
+      this.cash = num(s.cash, P.initialCash);
+      this.sat = clampN(s.sat, 0, 100, 100);
+
+      // ---- 线路（过滤失效/越界条目，兼容旧版本与数据更新） ----
+      const validModels = {}; for (const id in MODEL) validModels[id] = 1;
+      const savedRoutes = Array.isArray(s.routes) ? s.routes : [];
+      const routes = []; const usedIds = {};
+      for (const r of savedRoutes) {
+        if (!r || typeof r !== 'object') continue;
+        const L = LINE[r.lineId]; if (!L) continue;
+        let a = int(r.fromIdx, NaN), b = int(r.toIdx, NaN);
+        if (!isFinite(a) || !isFinite(b)) continue;
+        if (a > b) { const t = a; a = b; b = t; }
+        if (a < 0 || b >= L.stations.length || b - a < 1) continue; // 索引越界：整条交路丢弃，不臆造区间
+        const modelId = validModels[r.modelId] ? r.modelId : 'a6';
+        let id = (typeof r.id === 'string' && r.id && !usedIds[r.id]) ? r.id : '';
+        if (!id) { let k = routes.length + 1; do { id = 'R' + (k++); } while (usedIds[id]); }
+        usedIds[id] = 1;
+        routes.push({
+          id, lineId: r.lineId, fromIdx: a, toIdx: b, modelId,
+          consist: (r.consist === 'long' && MODEL[modelId].longOk) ? 'long' : 'std',
+          headway: clampN(r.headway, P.minHeadwaySec, P.maxHeadwaySec, 480),
+          service: r.service === 'express' ? 'express' : 'local',
+          first: num(r.first, 21600), last: num(r.last, 86400),
+          trains: Array.isArray(r.trains) ? r.trains.filter(x => typeof x === 'string') : [],
+          departCount: Math.max(0, int(r.departCount, 0)), lateCount: Math.max(0, int(r.lateCount, 0)),
+          lastDepart: (r.lastDepart && typeof r.lastDepart === 'object') ? { '1': num(r.lastDepart['1'], -1e9), '-1': num(r.lastDepart['-1'], -1e9) } : { '1': -1e9, '-1': -1e9 },
+          boarded: Math.max(0, num(r.boarded, 0)), rev: Math.max(0, num(r.rev, 0)),
+          createdDay: Math.max(1, int(r.createdDay, 1)), benchmark: typeof r.benchmark === 'string' ? r.benchmark : null, closed: false,
+        });
+      }
+      this.routes = routes; this.routeById = {};
+      for (const r of this.routes) { this.routeById[r.id] = r; this._buildStops(r); }
+
+      // ---- 列车 ----
+      const savedTrains = Array.isArray(s.trains) ? s.trains : [];
+      const trains = []; const trainIds = {}; const OK_STATE = { DWELL: 1, TURN: 1, RUN: 1, IDLE: 1 };
+      for (const t of savedTrains) {
+        if (!t || typeof t !== 'object') continue;
+        const r = this.routeById[t.routeId]; if (!r) continue;
+        let id = (typeof t.id === 'string' && t.id && !trainIds[t.id]) ? t.id : '';
+        if (!id) { let n = trains.length + 1, cand; do { cand = r.lineId.replace(/^L/, '').padStart(2, '0') + String(n++).padStart(4, '0'); } while (trainIds[cand]); id = cand; }
+        trainIds[id] = 1;
+        const modelId = validModels[t.modelId] ? t.modelId : r.modelId;
+        const consist = (t.consist === 'long' && MODEL[modelId].longOk) ? 'long' : 'std';
+        const cur = Math.max(r.fromIdx, Math.min(r.toIdx, int(t.cur, r.fromIdx)));
+        const onboard = {};
+        if (t.onboard && typeof t.onboard === 'object') {
+          for (const k in t.onboard) {
+            const g = t.onboard[k];
+            if (g && typeof g === 'object' && typeof g.dest === 'string' && typeof g.alightAt === 'string' && num(g.count, 0) > 0) {
+              onboard[k] = { dest: g.dest, alightAt: g.alightAt, count: num(g.count, 0), km: Math.max(0, num(g.km, 0)) };
+            }
+          }
+        }
+        trains.push({
+          id, routeId: r.id, modelId, consist, capacity: Math.max(1, num(t.capacity, this.trainCapacityBy(modelId, consist))),
+          cur, toIdx: Math.max(r.fromIdx, Math.min(r.toIdx, int(t.toIdx, cur))), dir: t.dir === -1 ? -1 : 1,
+          state: OK_STATE[t.state] ? t.state : 'DWELL', timer: Math.max(0, num(t.timer, 4)),
+          progress: clampN(t.progress, 0, 1, 0), segId: typeof t.segId === 'string' ? t.segId : null,
+          runTime: Math.max(1, num(t.runTime, 60)), onboard, load: Math.max(0, num(t.load, 0)),
+          _lastBoard: 0, _lastAlight: 0,
+        });
+      }
+      this.trains = trains; this.trainById = {};
+      for (const t of this.trains) this.trainById[t.id] = t;
+      for (const r of this.routes) {
+        const mine = trains.filter(t => t.routeId === r.id).map(t => t.id);
+        r.trains = mine.length ? mine : r.trains.filter(id => trainIds[id]);
+      }
+
+      // ---- 站点 ----
       this.stations = {};
       for (const n in DEF) {
         const base = { built: false, platforms: P.initPlatforms[DEF[n].tier], waiting: 0, groups: {}, dests: [], served: 0, generated: 0, denied: 0, dayGen: 0, dayServed: 0, expanded: 0 };
-        this.stations[n] = Object.assign(base, (s.stations && s.stations[n]) || {});
+        const sv = (s.stations && typeof s.stations === 'object' && s.stations[n]) || {};
+        base.built = !!sv.built;
+        base.platforms = Math.max(1, Math.min(P.maxPlatforms[DEF[n].tier], int(sv.platforms, base.platforms)));
+        base.waiting = Math.max(0, num(sv.waiting, 0));
+        if (sv.groups && typeof sv.groups === 'object') { for (const k in sv.groups) { const v = num(sv.groups[k], 0); if (v > 0) base.groups[k] = v; } }
+        base.served = Math.max(0, num(sv.served, 0)); base.generated = Math.max(0, num(sv.generated, 0));
+        base.denied = Math.max(0, num(sv.denied, 0)); base.dayGen = Math.max(0, num(sv.dayGen, 0)); base.dayServed = Math.max(0, num(sv.dayServed, 0)); base.expanded = Math.max(0, int(sv.expanded, 0));
+        this.stations[n] = base;
       }
+
+      // ---- 区间 ----
       this.segs = {};
       for (const id in SEGDEF) {
         const d = SEGDEF[id]; const L = LINE[d.line];
         const base = { id, line: d.line, i: d.i, a: d.a, b: d.b, km: d.km, built: false, building: false, progress: 0, grade: L.vmax, buildDur: 0, limit: 0, closed: false };
-        this.segs[id] = Object.assign(base, (s.segs && s.segs[id]) || {});
+        const sv = (s.segs && typeof s.segs === 'object' && s.segs[id]) || {};
+        base.built = !!sv.built;
+        base.building = !!sv.building && !base.built;
+        base.progress = base.built ? 1 : clampN(sv.progress, 0, 1, 0);
+        const g = Number(sv.grade); base.grade = (g === 80 || g === 100 || g === 120 || g === 160) ? g : L.vmax;
+        base.buildDur = Math.max(1, num(sv.buildDur, base.km / P.buildKmPerDay * 86400));
+        base.limit = Math.max(0, num(sv.limit, 0));
+        base.closed = !!sv.closed;
+        this.segs[id] = base;
       }
-      this.tasks = Object.assign({ done: [], current: D.TASKS[0].id }, s.tasks || {});
-      this.today = Object.assign(this._blankToday(), s.today || {});
-      this.history = s.history || []; this.cumulative = s.cumulative || 0;
-      this.counters = Object.assign({ route: 1, train: 1 }, s.counters || {});
-      this.settings = Object.assign({ dailyReport: true, oldPlayer: false, muted: false, waitBadge: true, mapBase: 'road', tracks: [true, false, false, false, false, false] }, s.settings || {});
-      this.lastReport = null; this._satT = -1;
+      // 已铺通区间两端站自动视为已建（修复残缺旧档）
+      for (const id in this.segs) {
+        const sg = this.segs[id];
+        if (sg.built) { if (!this.stations[sg.a].built) this.stations[sg.a].built = true; if (!this.stations[sg.b].built) this.stations[sg.b].built = true; }
+      }
+      // 没有任何已铺通区间的存档视为残缺（如空壳 state），抛出以走备份/新档流程
+      let _anyBuilt = false; for (const id in this.segs) { if (this.segs[id].built) { _anyBuilt = true; break; } }
+      if (!_anyBuilt) throw new Error('存档缺少已建区间');
+
+      // ---- 任务 / 当日 / 历史 ----
+      const done = (s.tasks && Array.isArray(s.tasks.done)) ? s.tasks.done.filter(id => TASK[id]) : [];
+      const curTask = (s.tasks && typeof s.tasks.current === 'string' && TASK[s.tasks.current]) ? s.tasks.current : ((D.TASKS.find(t => done.indexOf(t.id) < 0) || {}).id || null);
+      this.tasks = { done, current: curTask };
+      this.today = this._blankToday();
+      if (s.today && typeof s.today === 'object') { for (const k in this.today) { const v = s.today[k]; if (typeof v === 'number' && isFinite(v)) this.today[k] = Math.max(0, v); } }
+      this.history = Array.isArray(s.history) ? s.history.filter(x => x && typeof x === 'object' && isFinite(x.day)).slice(-90) : [];
+      this.cumulative = Math.max(0, num(s.cumulative, 0));
+      this.hourly = (Array.isArray(s.hourly) && s.hourly.length === 24) ? s.hourly.map(v => Math.max(0, num(v, 0))) : new Array(24).fill(0);
+      this.counters = { route: Math.max(1, int(s.counters && s.counters.route, 1)), train: Math.max(1, int(s.counters && s.counters.train, 1)) };
+      for (const r of this.routes) { const m = /^R(\d+)$/.exec(r.id); if (m) this.counters.route = Math.max(this.counters.route, Number(m[1]) + 1); }
+      for (const t of this.trains) { const m = /(\d{4})$/.exec(t.id); if (m) this.counters.train = Math.max(this.counters.train, Number(m[1]) + 1); }
+
+      // ---- 设置 ----
+      const sv2 = (s.settings && typeof s.settings === 'object') ? s.settings : {};
+      const tracks = Array.isArray(sv2.tracks) ? sv2.tracks.map(Boolean).slice(0, 6) : [true, false, false, false, false, false];
+      while (tracks.length < 6) tracks.push(false);
+      this.settings = {
+        dailyReport: sv2.dailyReport !== false, oldPlayer: !!sv2.oldPlayer, muted: !!sv2.muted, waitBadge: sv2.waitBadge !== false,
+        mapBase: (sv2.mapBase === 'std' || sv2.mapBase === 'sat' || sv2.mapBase === 'road') ? sv2.mapBase : 'road', tracks,
+      };
+
+      this.lastReport = null; this._satT = -1; this._shareHour = -1;
       this._rebuildCaches();
       this.recomputeNetwork();
       this.computeSatisfaction();
       return this;
     }
     _store() { try { return typeof localStorage !== 'undefined' ? localStorage : null; } catch (e) { return null; } }
-    _readStore() { const ls = this._store(); if (!ls) return null; try { return ls.getItem(SAVE_KEY); } catch (e) { return null; } }
+    _readStore(key) { const ls = this._store(); if (!ls) return null; try { return ls.getItem(key || SAVE_KEY); } catch (e) { return null; } }
     _saveStore() {
-      const ls = this._store(); if (!ls) return;
-      try {
-        const prev = ls.getItem(SAVE_KEY);
-        if (prev) ls.setItem('pmetro.save.backup', prev);
-        ls.setItem(SAVE_KEY, this.serialize());
-      } catch (e) { /* ignore */ }
+      const ls = this._store();
+      let json = null;
+      try { json = this.serialize(); } catch (e) { json = null; }
+      let ok = false;
+      if (ls && json) {
+        try {
+          const prev = ls.getItem(SAVE_KEY);
+          if (prev && prev !== json) {
+            let good = false;
+            try { const o = JSON.parse(prev); good = !!(o && o.state && o.state.stations && o.state.segs); } catch (e) {}
+            if (good) { try { ls.setItem(SAVE_BACKUP_KEY, prev); } catch (e) {} }
+            else { try { ls.setItem(SAVE_CORRUPT_KEY, String(prev).slice(0, 200000)); } catch (e) {} }
+          }
+          ls.setItem(SAVE_KEY, json);
+          ok = true; this._saveBroken = false;
+        } catch (e) {
+          this._saveBroken = true;
+          if (typeof this.onSaveError === 'function') { try { this.onSaveError(e); } catch (e2) {} }
+        }
+      } else {
+        this._saveBroken = true;
+        if (typeof this.onSaveError === 'function') { try { this.onSaveError(new Error('no-localstorage')); } catch (e2) {} }
+      }
+      // 无论 localStorage 是否可用，都把最新档交给上层镜像（IndexedDB），无痕/被禁时仍可恢复
+      if (json && typeof this.onSave === 'function') { try { this.onSave(json); } catch (e) {} }
+      return ok;
     }
-    save() { this._saveStore(); }
+    save() { return this._saveStore(); }
   }
 
   root.MetroSim = MetroSim;
