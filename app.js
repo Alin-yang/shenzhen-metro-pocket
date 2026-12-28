@@ -147,6 +147,7 @@
 
   /* ---- 视觉列车层：与逻辑仿真解耦，保证任何倍速下都平滑滑动 ---- */
   const VIS = {};
+  if (window.__metro) window.__metro.vis = VIS;
   function visMul() { return ({ 1: 1, 2: 1.45, 4: 2.0, 8: 2.6 })[sim.speed] || 1; }
   function syncVis(dt) {
     const active = {};
@@ -157,13 +158,13 @@
       const key = r.lineId + '|' + r.fromIdx + '|' + r.toIdx + '|' + r.service + '|' + r.consist + '|' + count + '|' + r.modelId;
       let b = VIS[r.id];
       if (!b || b.key !== key) {
-        const a = r.fromIdx, e = r.toIdx; const span = e - a; const arr = [];
+        const span = e - a; const arr = [];
         for (let k = 0; k < count; k++) {
           const dir = k % 2 === 0 ? 1 : -1;
           const frac = count <= 1 ? 0.02 : (Math.floor(k / 2) + 0.55) / Math.ceil(count / 2);
           let p = dir === 1 ? a + frac * span : e - frac * span;
           p = clamp(p, a + 0.001, e - 0.001);
-          arr.push({ p, dir, state: 'run', timer: 0, parkFrom: null, delay: 0.1 + Math.random() * 0.9 });
+          arr.push({ p, dir, state: 'run', timer: 0, turnT: 0, turnDur: 0.7, parkFrom: null, delay: 0.1 + Math.random() * 0.9 });
         }
         b = VIS[r.id] = { key, tr: arr };
       }
@@ -173,8 +174,8 @@
         if (t.delay > 0) { t.delay -= dt; continue; }
         if (t.state === 'dwell') { t.timer -= dt; if (t.timer <= 0) { t.parkFrom = Math.round(t.p); t.state = 'run'; } continue; }
         if (t.state === 'turn') {
-          t.timer -= dt;
-          if (t.timer <= 0) { t.dir = -t.dir; t.state = 'dwell'; t.timer = 0.16 / Math.sqrt(m); }
+          t.turnT = Math.min(1, (t.turnT || 0) + dt / Math.max(0.18, t.turnDur || 0.7));
+          if (t.turnT >= 1) { t.dir = -t.dir; t.turnT = 0; t.state = 'dwell'; t.timer = 0.26 / Math.sqrt(m); }
           continue;
         }
         const target = t.dir === 1 ? Math.min(e, Math.floor(t.p + 1e-6) + 1) : Math.max(a, Math.ceil(t.p - 1e-6) - 1);
@@ -184,35 +185,142 @@
         const np = t.p + t.dir * (dt / visSec);
         if ((t.dir === 1 && np >= target) || (t.dir === -1 && np <= target)) {
           t.p = target;
-          if ((t.dir === 1 && target >= e) || (t.dir === -1 && target <= a)) { t.state = 'turn'; t.timer = 0.5 / Math.sqrt(m); }
+          if ((t.dir === 1 && target >= e) || (t.dir === -1 && target <= a)) { t.state = 'turn'; t.turnT = 0; t.turnDur = 0.9 / Math.sqrt(m); }
           else if (r._stopSet && r._stopSet.has(target)) { t.state = 'dwell'; t.timer = 0.3 / Math.sqrt(m); }
         } else t.p = np;
       }
     }
     for (const id in VIS) { if (!active[id]) delete VIS[id]; }
   }
+
+  // 终点折返几何：P0 旧轨停靠位 → P1 站后回转 → P2 新轨停靠位（二次贝塞尔，切线自然掉头）
+  function turnGeom(r, terminal, len) {
+    const L = sim.line(r.lineId); const rs = railScale();
+    const nb = terminal === r.toIdx ? terminal - 1 : terminal + 1;
+    const Q = sxy(ST[L.stations[terminal]].x, ST[L.stations[terminal]].y);
+    const N = sxy(ST[L.stations[nb]].x, ST[L.stations[nb]].y);
+    let dx = Q.x - N.x, dy = Q.y - N.y; const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
+    const nx = -dy, ny = dx, off = 2.3 * rs;
+    const maxPark = 9.4 * clamp(view.scale / 24, 0.85, 1.3) + len / 2 - 2;
+    const p0 = { x: Q.x - dx * maxPark + nx * off, y: Q.y - dy * maxPark + ny * off };
+    const p2 = { x: Q.x + dx * maxPark - nx * off, y: Q.y + dy * maxPark - ny * off };
+    const bulge = 11 * rs + len * 0.28;
+    const p1 = { x: p2.x + dx * bulge, y: p2.y + dy * bulge };
+    return { p0, p1, p2 };
+  }
+
+  // 矢量列车：白底渐变车体 + 弹头车鼻 + 深色窗带 + 线路色腰带 + 头尾灯
+  function drawTrainBody(len, h, color) {
+    const r = h / 2, x0 = -len / 2, x1 = len / 2;
+    // 远景（低倍率、多列车）用轻量画法，避免整网数百列车时逐车建渐变卡顿
+    if (h < 7.2) {
+      ctx.save(); ctx.translate(0.5, r * 0.4); ctx.fillStyle = 'rgba(20, 36, 60, .16)'; rr(ctx, x0 + 0.6, -r, len, h, r); ctx.fill(); ctx.restore();
+      rr(ctx, x0, -r, len, h, r); ctx.fillStyle = '#ffffff'; ctx.fill(); ctx.lineWidth = 0.9; ctx.strokeStyle = '#364b63'; ctx.stroke();
+      ctx.save(); rr(ctx, x0, -r, len, h, r); ctx.clip();
+      ctx.fillStyle = color; ctx.fillRect(x0, r - h * 0.32, len, h * 0.32);
+      ctx.fillStyle = '#2f4d68'; ctx.fillRect(x0 + 2.0, -r * 0.5, Math.max(2, len - 4.5), Math.max(1.6, h * 0.32));
+      ctx.restore();
+      return;
+    }
+    // 投影
+    ctx.save(); ctx.translate(0.6, r * 0.46); ctx.fillStyle = 'rgba(20, 36, 60, .20)'; rr(ctx, x0 + 0.8, -r, len, h, r); ctx.fill(); ctx.restore();
+    // 车体路径：尾部小圆角、车头弹头流线
+    const tailR = r * 0.95, nose = r * 1.65;
+    const body = new Path2D();
+    body.moveTo(x0 + tailR, -r); body.lineTo(x1 - nose, -r);
+    body.bezierCurveTo(x1 - nose * 0.32, -r, x1, -r * 0.62, x1, 0);
+    body.bezierCurveTo(x1, r * 0.62, x1 - nose * 0.32, r, x1 - nose, r);
+    body.lineTo(x0 + tailR, r);
+    body.bezierCurveTo(x0 + tailR * 0.3, r, x0, r * 0.55, x0, 0);
+    body.bezierCurveTo(x0, -r * 0.55, x0 + tailR * 0.3, -r, x0 + tailR, -r);
+    body.closePath();
+    const grad = ctx.createLinearGradient(0, -r, 0, r);
+    grad.addColorStop(0, '#ffffff'); grad.addColorStop(0.55, '#fdfeff'); grad.addColorStop(1, '#e7eef6');
+    ctx.fillStyle = grad; ctx.fill(body);
+    ctx.lineWidth = 1.0; ctx.strokeStyle = '#3a4f66'; ctx.stroke(body);
+    // 车体内部：腰带 / 窗带 / 车顶空调
+    ctx.save(); ctx.clip(body);
+    ctx.fillStyle = color; ctx.globalAlpha = 0.95; ctx.fillRect(x0, r - h * 0.30, len, h * 0.30); ctx.globalAlpha = 1;
+    ctx.fillStyle = 'rgba(255,255,255,.32)'; ctx.fillRect(x0, r - h * 0.30, len, 0.5);
+    const bx0 = x0 + Math.max(2.0, len * 0.08), bx1 = x1 - Math.max(3.0, len * 0.21);
+    const by = -r * 0.52, bh = Math.max(1.8, h * 0.30);
+    rr(ctx, bx0, by, Math.max(2.2, bx1 - bx0), bh, Math.min(1.1, bh / 2)); ctx.fillStyle = '#31506b'; ctx.fill();
+    const n = Math.max(2, Math.round((bx1 - bx0) / 2.7));
+    ctx.fillStyle = 'rgba(228, 241, 252, .92)';
+    for (let k = 1; k < n; k++) { const wx = bx0 + (bx1 - bx0) * k / n; ctx.fillRect(wx - 0.28, by + 0.3, 0.56, bh - 0.6); }
+    ctx.fillStyle = 'rgba(188, 204, 220, .55)'; rr(ctx, x0 + len * 0.22, -r + 0.35, len * 0.32, 0.8, 0.4); ctx.fill();
+    ctx.restore();
+    // 车头风挡
+    ctx.fillStyle = '#24415b';
+    ctx.beginPath(); ctx.moveTo(x1 - nose * 0.92, -r * 0.42);
+    ctx.quadraticCurveTo(x1 - nose * 0.34, -r * 0.36, x1 - nose * 0.16, -0.1);
+    ctx.quadraticCurveTo(x1 - nose * 0.42, r * 0.34, x1 - nose * 0.92, r * 0.26);
+    ctx.closePath(); ctx.fill();
+    // 头灯 / 尾灯
+    ctx.beginPath(); ctx.arc(x1 - nose * 0.22, 0.5, Math.max(0.7, r * 0.19), 0, Math.PI * 2); ctx.fillStyle = '#fff4c2'; ctx.fill();
+    ctx.beginPath(); ctx.arc(x0 + 1.15, 0, Math.max(0.55, r * 0.14), 0, Math.PI * 2); ctx.fillStyle = '#e25b5b'; ctx.fill();
+  }
+
   function drawTrains() {
-    const now = performance.now(); const rs = railScale();
     for (const rid in VIS) {
       const r = sim.route(rid); if (!r) continue;
       const L = sim.line(r.lineId); const b = VIS[rid];
+      if (!b.tr.length) continue;
       const model = sim.model(r.modelId); const cars = r.consist === 'long' && model.longOk ? 8 : model.cars;
-      const zf = clamp(view.scale / 28, 0.9, 1.35);
-      const capLen = (14.5 + (cars - 6) * 3.6) * zf;
-      const capH = 7.4 * clamp(zf, 0.86, 1.16);
+      const zf = clamp(view.scale / 42, 0.64, 1.2);
+      const capLen = (17.5 + (cars - 6) * 3.8) * zf;
+      const capH = 8.2 * clamp(zf, 0.88, 1.12);
+      const rs = railScale(); const off = 2.3 * rs;
+      // 折返线示意（细虚线小环）
+      ctx.save(); ctx.lineCap = 'round'; ctx.setLineDash([2.4, 2.8]); ctx.lineWidth = 1.3; ctx.strokeStyle = 'rgba(82, 106, 134, .46)';
+      for (const terminal of [r.fromIdx, r.toIdx]) {
+        const g = turnGeom(r, terminal, capLen);
+        ctx.beginPath(); ctx.moveTo(g.p0.x, g.p0.y); ctx.quadraticCurveTo(g.p1.x, g.p1.y, g.p2.x, g.p2.y); ctx.stroke();
+      }
+      ctx.restore();
       for (const t of b.tr) {
-        const p = clamp(t.p, r.fromIdx, r.toIdx); const i0 = Math.floor(p), i1 = Math.min(r.toIdx, i0 + 1); const fr = p - i0;
+        const p = clamp(t.p, r.fromIdx, r.toIdx);
+        // 折返动画：沿贝塞尔曲线平滑掉头
+        if (t.state === 'turn') {
+          const terminal = t.dir === 1 ? r.toIdx : r.fromIdx;
+          const g = turnGeom(r, terminal, capLen);
+          const u0 = clamp(t.turnT || 0, 0, 1); const u = u0 * u0 * (3 - 2 * u0); const v = 1 - u;
+          const bx = v * v * g.p0.x + 2 * v * u * g.p1.x + u * u * g.p2.x;
+          const by = v * v * g.p0.y + 2 * v * u * g.p1.y + u * u * g.p2.y;
+          const tx = 2 * v * (g.p1.x - g.p0.x) + 2 * u * (g.p2.x - g.p1.x);
+          const ty = 2 * v * (g.p1.y - g.p0.y) + 2 * u * (g.p2.y - g.p1.y);
+          let hang = Math.atan2(ty, tx);
+          if (Math.abs(tx) + Math.abs(ty) < 1e-4) hang = Math.atan2(g.p2.y - g.p1.y, g.p2.x - g.p1.x);
+          if (bx < -40 || bx > W + 40 || by < -40 || by > H + 40) continue;
+          ctx.save(); ctx.translate(bx, by); ctx.rotate(hang);
+          drawTrainBody(capLen, capH, L.color);
+          ctx.restore();
+          continue;
+        }
+        const i0 = Math.floor(p), i1 = Math.min(r.toIdx, i0 + 1), fr = p - i0;
         const A = ST[L.stations[i0]], B = ST[L.stations[i1]];
         const q = sxy(A.x + (B.x - A.x) * fr, A.y + (B.y - A.y) * fr);
-        if (q.x < -34 || q.x > W + 34 || q.y < -34 || q.y > H + 34) continue;
-        let dx = B.x - A.x, dy = B.y - A.y; if (!dx && !dy) { dx = 1; dy = 0; }
-        if (t.dir < 0) { dx = -dx; dy = -dy; }
-        const ang = Math.atan2(dy, dx);
+        if (q.x < -40 || q.x > W + 40 || q.y < -40 || q.y > H + 40) continue;
+        // 朝向：区间内取当前段方向；终点取折返切线（按行车方向翻转），修复零向量导致水平横车的 bug
+        let ang, segPx;
+        if (i1 > i0) {
+          const qa = sxy(A.x, A.y), qb = sxy(B.x, B.y);
+          let dx = qb.x - qa.x, dy = qb.y - qa.y;
+          if (t.dir < 0) { dx = -dx; dy = -dy; }
+          ang = Math.atan2(dy, dx); segPx = Math.hypot(dx, dy) || 1;
+        } else {
+          const nb = i0 === r.toIdx ? r.toIdx - 1 : r.fromIdx + 1;
+          const lo = Math.min(i0, nb), hi = Math.max(i0, nb);
+          const qa = sxy(ST[L.stations[lo]].x, ST[L.stations[lo]].y);
+          const qb = sxy(ST[L.stations[hi]].x, ST[L.stations[hi]].y);
+          let dx = qb.x - qa.x, dy = qb.y - qa.y;
+          if (t.dir < 0) { dx = -dx; dy = -dy; }
+          ang = Math.atan2(dy, dx); segPx = Math.hypot(dx, dy) || 1;
+        }
         const atStation = Math.abs(p - Math.round(p)) < 0.003;
-        const maxPark = 6.4 * clamp(view.scale / 24, 0.85, 1.3) + capLen / 2 - 2;
-        const segPx = Math.hypot(B.x - A.x, B.y - A.y) * view.scale || 1;
+        const maxPark = 9.4 * clamp(view.scale / 24, 0.85, 1.3) + capLen / 2 - 2;
         let backPx = 0;
-        if (t.state === 'dwell' || t.state === 'turn') backPx = maxPark;
+        if (t.state === 'dwell') backPx = maxPark;
         else {
           if (t.parkFrom != null) {
             let traveled;
@@ -226,76 +334,68 @@
           const isStop = nxt === r.fromIdx || nxt === r.toIdx || (r._stopSet && r._stopSet.has(nxt));
           if (isStop) { const remaining = Math.abs(nxt - p) * segPx; backPx = Math.max(backPx, clamp(maxPark - remaining, 0, maxPark)); }
         }
-        const parkX = -backPx;
-        ctx.save(); ctx.translate(q.x, q.y); ctx.rotate(ang); ctx.translate(parkX, 2.3 * rs);
-        // 阴影
-        ctx.fillStyle = 'rgba(45,35,25,.14)'; rr(ctx, -capLen / 2 + 0.8, -capH / 2 + 2.6, capLen, capH, capH / 2); ctx.fill();
-        // 车体
-        rr(ctx, -capLen / 2, -capH / 2, capLen, capH, capH / 2); ctx.fillStyle = '#fffdf6'; ctx.fill();
-        ctx.lineWidth = 1.55; ctx.strokeStyle = darken(L.color, 0.22); ctx.stroke();
-        // 腰带
-        ctx.save(); rr(ctx, -capLen / 2, -capH / 2, capLen, capH, capH / 2); ctx.clip();
-        ctx.globalAlpha = 0.95; ctx.fillStyle = L.color; ctx.fillRect(-capLen / 2, capH / 2 - 2.7, capLen, 2.7); ctx.globalAlpha = 1; ctx.restore();
-        // 车窗
-        const nw = Math.max(3, Math.floor(capLen / 5.2)); const ww = (capLen - 4.6) / nw;
-        for (let k = 0; k < nw; k++) {
-          rr(ctx, -capLen / 2 + 2.5 + k * ww, -capH / 2 + 1.55, ww * 0.62, 2.4, 0.8);
-          ctx.fillStyle = k === nw - 1 ? '#27425c' : '#3f5d79'; ctx.fill();
-        }
-        // 车灯
-        ctx.beginPath(); ctx.arc(capLen / 2 - 2.4, 0.5, 1.05, 0, Math.PI * 2); ctx.fillStyle = '#ffe7a3'; ctx.fill();
+        ctx.save(); ctx.translate(q.x, q.y); ctx.rotate(ang); ctx.translate(-backPx, off);
+        drawTrainBody(capLen, capH, L.color);
         ctx.restore();
       }
     }
   }
 
   function draw() {
+    const TAU = Math.PI * 2;
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     ctx.clearRect(0, 0, W, H);
-    const g = ctx.createLinearGradient(0, 0, 0, H);
-    g.addColorStop(0, '#faf7ef'); g.addColorStop(1, '#f1ece1');
-    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-    // 纸面网格
-    const stepKm = 6;
-    const tl = { x: view.cx - W / 2 / view.scale, y: view.cy - (H / 2 - view.shiftY) / view.scale };
-    const br = { x: view.cx + W / 2 / view.scale, y: view.cy + (H / 2 + view.shiftY) / view.scale };
-    ctx.strokeStyle = 'rgba(160, 150, 130, .12)'; ctx.lineWidth = 1; ctx.beginPath();
-    for (let x = Math.floor(tl.x / stepKm) * stepKm; x <= br.x; x += stepKm) { const p = sxy(x, 0); ctx.moveTo(p.x, 0); ctx.lineTo(p.x, H); }
-    for (let y = Math.floor(tl.y / stepKm) * stepKm; y <= br.y; y += stepKm) { const p = sxy(0, y); ctx.moveTo(0, p.y); ctx.lineTo(W, p.y); }
-    ctx.stroke();
-
     const now = performance.now(); const rs = railScale();
+    const zf = clamp(view.scale / 40, 0.78, 1.22);
     const offscreen = (a, b) => Math.max(a.x, b.x) < -30 || Math.min(a.x, b.x) > W + 30 || Math.max(a.y, b.y) < -30 || Math.min(a.y, b.y) > H + 30;
+
+    // 0) 背景：冷调浅纸面 + 中心柔光 + 点阵纹理
+    let g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#f8fbfe'); g.addColorStop(0.55, '#eff4fa'); g.addColorStop(1, '#e6eef7');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    const rg = ctx.createRadialGradient(W * 0.5, H * 0.43, 16, W * 0.5, H * 0.43, Math.max(W, H) * 0.74);
+    rg.addColorStop(0, 'rgba(255,255,255,.95)'); rg.addColorStop(0.55, 'rgba(255,255,255,0)'); rg.addColorStop(1, 'rgba(180,203,228,.32)');
+    ctx.fillStyle = rg; ctx.fillRect(0, 0, W, H);
+    ctx.beginPath();
+    for (let y = 14, row = 0; y < H; y += 24, row++) {
+      for (let x = 12 + ((row % 2) * 12); x < W; x += 24) ctx.rect(x, y, 1.5, 1.5);
+    }
+    ctx.fillStyle = 'rgba(116, 142, 172, .16)'; ctx.fill();
+
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
 
-    // 1) 规划线：极淡虚线
+    // 1) 规划线：统一浅灰虚线（不再用线路色，降低噪声）
+    ctx.save(); ctx.setLineDash([4, 7]); ctx.strokeStyle = 'rgba(148, 166, 188, .44)'; ctx.lineWidth = 1.2;
+    ctx.beginPath();
     for (const L of D.LINES) {
       const pts = lineGeom(L.id);
       for (let i = 0; i < L.segKm.length; i++) {
         const seg = sim.segs[L.id + ':' + i]; if (seg.built || seg.building) continue;
         const a = sxy(pts[i].x, pts[i].y), b = sxy(pts[i + 1].x, pts[i + 1].y); if (offscreen(a, b)) continue;
-        ctx.setLineDash([3.5, 6]); ctx.strokeStyle = rgba(L.color, 0.28); ctx.lineWidth = 1.35;
-        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
       }
-      ctx.setLineDash([]);
     }
+    ctx.stroke(); ctx.restore();
 
-    // 2) 已建线路：先白描边，再双轨
+    // 2) 已建线路：柔和投影 + 白色描边 + 彩色双轨
+    ctx.save(); ctx.beginPath();
     for (const L of D.LINES) {
       const pts = lineGeom(L.id);
       for (let i = 0; i < L.segKm.length; i++) {
         const seg = sim.segs[L.id + ':' + i]; if (!seg.built) continue;
         const a = sxy(pts[i].x, pts[i].y), b = sxy(pts[i + 1].x, pts[i + 1].y); if (offscreen(a, b)) continue;
-        ctx.strokeStyle = 'rgba(255,255,255,.94)'; ctx.lineWidth = 9.6 * rs;
-        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
       }
     }
+    ctx.strokeStyle = 'rgba(34, 58, 88, .10)'; ctx.lineWidth = 11.4 * rs; ctx.stroke();
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 9.4 * rs; ctx.stroke();
+    ctx.restore();
     for (const L of D.LINES) {
       const pts = lineGeom(L.id);
       for (let i = 0; i < L.segKm.length; i++) {
         const seg = sim.segs[L.id + ':' + i]; if (!seg.built) continue;
         const a = sxy(pts[i].x, pts[i].y), b = sxy(pts[i + 1].x, pts[i + 1].y); if (offscreen(a, b)) continue;
-        drawDoubleRail(a, b, L.color, 2.95 * rs, 2.3 * rs, 1, null, 0);
+        drawDoubleRail(a, b, L.color, 3.0 * rs, 2.3 * rs, 1, null, 0);
       }
     }
 
@@ -309,38 +409,35 @@
       const start = (aBuilt || !bBuilt) ? a0 : b0; const end = (aBuilt || !bBuilt) ? b0 : a0;
       const tgt = (aBuilt || !bBuilt) ? s.b : s.a;
       const pr = clamp(s.progress || 0, 0, 1);
-      // 白底
-      ctx.setLineDash([]); ctx.strokeStyle = 'rgba(255,255,255,.86)'; ctx.lineWidth = 9.2 * rs;
+      ctx.setLineDash([]); ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 9.4 * rs;
       ctx.beginPath(); ctx.moveTo(start.x, start.y); ctx.lineTo(end.x, end.y); ctx.stroke();
-      // 橙色双虚轨（流动）
-      drawDoubleRail(start, end, '#f39a1e', 2.5 * rs, 2.4 * rs, 0.95, [6.5, 5.5], -((now / 36) % 12));
-      // 已建进度
+      drawDoubleRail(start, end, '#f39a1e', 2.6 * rs, 2.3 * rs, 0.95, [6.5, 5.5], -((now / 36) % 12));
       if (pr > 0.003) {
         const mid = { x: start.x + (end.x - start.x) * pr, y: start.y + (end.y - start.y) * pr };
-        ctx.setLineDash([]); ctx.strokeStyle = 'rgba(255,255,255,.92)'; ctx.lineWidth = 9.0 * rs;
+        ctx.setLineDash([]); ctx.strokeStyle = 'rgba(255,255,255,.92)'; ctx.lineWidth = 9.2 * rs;
         ctx.beginPath(); ctx.moveTo(start.x, start.y); ctx.lineTo(mid.x, mid.y); ctx.stroke();
-        drawDoubleRail(start, mid, L.color, 2.95 * rs, 2.3 * rs, 1, null, 0);
-        // 施工头：脉冲光环 + 白心橙点
+        drawDoubleRail(start, mid, L.color, 3.0 * rs, 2.3 * rs, 1, null, 0);
         const pulse = 0.5 + 0.5 * Math.sin(now / 180);
-        ctx.beginPath(); ctx.arc(mid.x, mid.y, 8.5 + pulse * 4.5, 0, Math.PI * 2); ctx.fillStyle = 'rgba(243,154,30,' + (0.14 + pulse * 0.14) + ')'; ctx.fill();
-        ctx.beginPath(); ctx.arc(mid.x, mid.y, 5.4, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#f39a1e'; ctx.stroke();
-        ctx.beginPath(); ctx.arc(mid.x, mid.y, 2.0, 0, Math.PI * 2); ctx.fillStyle = '#f39a1e'; ctx.fill();
-        // 火花
+        ctx.beginPath(); ctx.arc(mid.x, mid.y, 8.5 + pulse * 4.5, 0, TAU); ctx.fillStyle = 'rgba(243,154,30,' + (0.14 + pulse * 0.14) + ')'; ctx.fill();
+        ctx.beginPath(); ctx.arc(mid.x, mid.y, 5.4, 0, TAU); ctx.fillStyle = '#fff'; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#f39a1e'; ctx.stroke();
+        ctx.beginPath(); ctx.arc(mid.x, mid.y, 2.0, 0, TAU); ctx.fillStyle = '#f39a1e'; ctx.fill();
         for (let k = 0; k < 3; k++) {
           const ph = ((now / 480) + k / 3) % 1; const sx = mid.x + Math.cos(k * 2.1 + 0.4) * 13 * ph; const sy = mid.y - 3 - Math.sin(k * 1.3 + 0.6) * 10 * ph;
-          ctx.beginPath(); ctx.arc(sx, sy, 1.7 * (1 - ph), 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,184,60,' + (0.85 * (1 - ph)) + ')'; ctx.fill();
+          ctx.beginPath(); ctx.arc(sx, sy, 1.7 * (1 - ph), 0, TAU); ctx.fillStyle = 'rgba(255,184,60,' + (0.85 * (1 - ph)) + ')'; ctx.fill();
         }
       }
       if (!targets[tgt] || targets[tgt].p < pr) targets[tgt] = { p: pr, line: L };
     }
 
-    // 4) 未建车站（小灰环）
+    // 4) 未建车站（小灰点）
+    ctx.save();
     for (const s of D.STATIONS_LIST) {
       if (sim.stations[s.name].built || targets[s.name]) continue;
       const p = ST[s.name], q = sxy(p.x, p.y); if (q.x < -12 || q.x > W + 12 || q.y < -12 || q.y > H + 12) continue;
-      ctx.beginPath(); ctx.arc(q.x, q.y, 2.9, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,255,255,.9)'; ctx.fill();
-      ctx.lineWidth = 1.25; ctx.strokeStyle = 'rgba(140,152,166,.72)'; ctx.stroke();
+      ctx.beginPath(); ctx.arc(q.x, q.y, 2.4, 0, TAU); ctx.fillStyle = 'rgba(255,255,255,.92)'; ctx.fill();
+      ctx.lineWidth = 1.05; ctx.strokeStyle = 'rgba(148, 166, 188, .72)'; ctx.stroke();
     }
+    ctx.restore();
 
     // 站内列车（停靠折返）统计
     const parkedMap = {};
@@ -352,28 +449,47 @@
 
     // 候车标识配色与分档：<400 人 畅通（绿）/ 400–900 人 积压（橙）/ ≥900 人 超过一列车定员（红）
     const WAIT_MID = 400, WAIT_HIGH = 900, WAIT_RING_FULL = 1800;
-    const waitColor = c => c <= 0 ? '#8a9db0' : c >= WAIT_HIGH ? '#e2473c' : c >= WAIT_MID ? '#ef9b1b' : '#2aa96a';
+    const waitColor = c => c <= 0 ? '#95a6ba' : c >= WAIT_HIGH ? '#e5484d' : c >= WAIT_MID ? '#ef9a1b' : '#18a06a';
 
-    // 5) 已建车站
+    // 5) 已建车站：白底贴纸式站点，换乘站按线路色分段圆环，枢纽加光环
     const labelList = [];
     for (const s of D.STATIONS_LIST) {
       const st = sim.stations[s.name]; if (!st.built) continue;
-      const p = ST[s.name], q = sxy(p.x, p.y); if (q.x < -24 || q.x > W + 24 || q.y < -24 || q.y > H + 24) continue;
-      const inter = s.lines.length > 1; const hub = s.tier === 'hub';
-      const sel = (ui.sheet === 'dispatch' && ui.args.station === s.name);
-      const zf = clamp(view.scale / 24, 0.85, 1.3);
-      const r = (hub ? 6.0 : inter ? 5.0 : 3.9) * zf;
-      const ratio = st.waiting / Math.max(1, sim.capOf(s.name));
-      const crowded = ratio > 0.72 || (parkedMap[s.name] || 0) > st.platforms;
+      const p = ST[s.name], q = sxy(p.x, p.y); if (q.x < -28 || q.x > W + 28 || q.y < -28 || q.y > H + 28) continue;
       const liveLines = [];
       for (const lid of s.lines) { const L = sim.line(lid); for (let i = 0; i < L.segKm.length; i++) { if (sim.segs[lid + ':' + i].built) { liveLines.push(lid); break; } } }
-      if (sel) { ctx.beginPath(); ctx.arc(q.x, q.y, r + 11, 0, Math.PI * 2); ctx.fillStyle = 'rgba(47,107,255,.15)'; ctx.fill(); }
-      ctx.beginPath(); ctx.arc(q.x, q.y, r + 3.4, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,255,255,.92)'; ctx.fill();
-      ctx.beginPath(); ctx.arc(q.x, q.y, r, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill();
-      ctx.lineWidth = hub ? 2.8 : inter ? 2.3 : 2.0;
-      ctx.strokeStyle = sel ? '#2f6bff' : hub ? darken(sim.line(s.lines[0]).color, 0.3) : '#243346'; ctx.stroke();
-      if (inter) { ctx.beginPath(); ctx.arc(q.x, q.y, r * 0.42, 0, Math.PI * 2); ctx.fillStyle = sim.line(s.lines[0]).color; ctx.fill(); }
-      labelList.push({ s, q, r, inter, hub, sel, liveLines, st, ratio, crowded });
+      if (!liveLines.length) continue;
+      const liveColors = liveLines.map(lid => sim.line(lid).color);
+      const inter = liveLines.length > 1; const hub = s.tier === 'hub';
+      const sel = (ui.sheet === 'dispatch' && ui.args.station === s.name);
+      const r = (hub ? 6.0 : inter ? 5.3 : 4.0) * zf * (sel ? 1.12 : 1);
+      const ratio = st.waiting / Math.max(1, sim.capOf(s.name));
+      const crowded = ratio > 0.72 || (parkedMap[s.name] || 0) > st.platforms;
+      // 枢纽柔和光晕
+      if (hub) { ctx.beginPath(); ctx.arc(q.x, q.y, r + 6.8, 0, TAU); ctx.fillStyle = rgba(liveColors[0], 0.11); ctx.fill(); }
+      // 轻投影 + 白色贴纸底
+      ctx.beginPath(); ctx.arc(q.x, q.y + 1.4, r + 1.6, 0, TAU); ctx.fillStyle = 'rgba(28, 46, 70, .10)'; ctx.fill();
+      ctx.beginPath(); ctx.arc(q.x, q.y, r + 1.7, 0, TAU); ctx.fillStyle = '#ffffff'; ctx.fill();
+      if (liveColors.length > 1) {
+        // 换乘站：分段彩色圆环，几种线路就分成几段
+        const n = liveColors.length; const gap = Math.min(0.34, 2.2 / Math.max(6, r));
+        for (let k = 0; k < n; k++) {
+          const a0 = -Math.PI / 2 + k * TAU / n + gap / 2, a1 = -Math.PI / 2 + (k + 1) * TAU / n - gap / 2;
+          ctx.beginPath(); ctx.arc(q.x, q.y, r - 0.35, a0, a1);
+          ctx.lineWidth = Math.max(2.0, r * 0.42); ctx.strokeStyle = liveColors[k]; ctx.stroke();
+        }
+        ctx.beginPath(); ctx.arc(q.x, q.y, Math.max(1.2, r * 0.22), 0, TAU); ctx.fillStyle = '#243a52'; ctx.fill();
+      } else {
+        // 普通站 / 单线枢纽：白底 + 线路色粗环，枢纽外加一圈深色细环
+        ctx.beginPath(); ctx.arc(q.x, q.y, r - 0.2, 0, TAU); ctx.lineWidth = Math.max(2.0, r * 0.44); ctx.strokeStyle = liveColors[0]; ctx.stroke();
+      }
+      if (hub) { ctx.beginPath(); ctx.arc(q.x, q.y, r + 2.1, 0, TAU); ctx.lineWidth = 1.15; ctx.strokeStyle = 'rgba(31, 47, 68, .42)'; ctx.stroke(); }
+      if (sel) {
+        const pr = 0.5 + 0.5 * Math.sin(now / 300);
+        ctx.beginPath(); ctx.arc(q.x, q.y, r + 5 + pr * 1.6, 0, TAU); ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(47,107,255,.85)'; ctx.stroke();
+        ctx.beginPath(); ctx.arc(q.x, q.y, r + 8.5, 0, TAU); ctx.fillStyle = 'rgba(47,107,255,.13)'; ctx.fill();
+      }
+      labelList.push({ s, q, r, inter, hub, sel, liveLines, liveColors, st, ratio, crowded });
     }
 
     // 候车人数气泡：高缩放显示全部站，缩放较小时按拥挤度优先保留前若干站
@@ -394,18 +510,17 @@
     for (const it of labelList) {
       const st = it.st;
       if (st.waiting < 1 && !it.crowded) continue;
-      // 缩小时只为带气泡的站与选中站画环，避免全网密布圆环
       if (view.scale < 12 && !it.badge && !it.sel) continue;
-      const rr0 = it.r + 6.2, cnt = Math.round(st.waiting);
-      const col = it.crowded || cnt >= WAIT_HIGH ? '#e2473c' : waitColor(cnt);
-      ctx.beginPath(); ctx.arc(it.q.x, it.q.y, rr0, 0, Math.PI * 2); ctx.lineWidth = 2.2; ctx.strokeStyle = 'rgba(104,126,150,.30)'; ctx.stroke();
+      const rr0 = it.r + 5.6, cnt = Math.round(st.waiting);
+      const col = it.crowded || cnt >= WAIT_HIGH ? '#e5484d' : waitColor(cnt);
+      ctx.beginPath(); ctx.arc(it.q.x, it.q.y, rr0, 0, TAU); ctx.lineWidth = 1.8; ctx.strokeStyle = 'rgba(92, 116, 142, .14)'; ctx.stroke();
       if (st.waiting >= 1) {
         const frac = clamp(st.waiting / WAIT_RING_FULL, 0.06, 1);
-        ctx.beginPath(); ctx.arc(it.q.x, it.q.y, rr0, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac); ctx.lineWidth = 2.5; ctx.strokeStyle = col; ctx.stroke();
+        ctx.beginPath(); ctx.arc(it.q.x, it.q.y, rr0, -Math.PI / 2, -Math.PI / 2 + TAU * frac); ctx.lineWidth = 2.3; ctx.strokeStyle = col; ctx.stroke();
       }
       if (it.crowded) {
         const pulse = 0.5 + 0.5 * Math.sin(now / 260 + (it.s.name.length % 4));
-        ctx.beginPath(); ctx.arc(it.q.x, it.q.y, rr0 + 3.4, 0, Math.PI * 2); ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(226,71,60,' + (0.2 + 0.32 * pulse) + ')'; ctx.stroke();
+        ctx.beginPath(); ctx.arc(it.q.x, it.q.y, rr0 + 3.0, 0, TAU); ctx.lineWidth = 1.4; ctx.strokeStyle = 'rgba(229,72,77,' + (0.18 + 0.28 * pulse) + ')'; ctx.stroke();
       }
     }
 
@@ -413,30 +528,33 @@
     ctx.textBaseline = 'middle';
     for (const name in targets) {
       if (sim.stations[name].built) continue;
-      const p = ST[name], q = sxy(p.x, p.y); if (q.x < -24 || q.x > W + 24 || q.y < -24 || q.y > H + 24) continue;
-      const pr = clamp(targets[name].p, 0, 1); const zf = clamp(view.scale / 24, 0.85, 1.3);
-      ctx.beginPath(); ctx.arc(q.x, q.y, 4.6 * zf, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill();
-      ctx.lineWidth = 2; ctx.strokeStyle = '#8f9dad'; ctx.stroke();
+      const p = ST[name], q = sxy(p.x, p.y); if (q.x < -28 || q.x > W + 28 || q.y < -28 || q.y > H + 28) continue;
+      const pr = clamp(targets[name].p, 0, 1);
+      ctx.beginPath(); ctx.arc(q.x, q.y, 4.4 * zf, 0, TAU); ctx.fillStyle = '#fff'; ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = '#95a6ba'; ctx.stroke();
       const rr0 = 11 * zf + 2;
-      ctx.beginPath(); ctx.arc(q.x, q.y, rr0, 0, Math.PI * 2); ctx.lineWidth = 2.6; ctx.strokeStyle = 'rgba(243,154,30,.22)'; ctx.stroke();
-      ctx.beginPath(); ctx.arc(q.x, q.y, rr0, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pr); ctx.lineWidth = 2.9; ctx.strokeStyle = '#f39a1e'; ctx.lineCap = 'round'; ctx.stroke();
+      ctx.beginPath(); ctx.arc(q.x, q.y, rr0, 0, TAU); ctx.lineWidth = 2.4; ctx.strokeStyle = 'rgba(243,154,30,.22)'; ctx.stroke();
+      ctx.beginPath(); ctx.arc(q.x, q.y, rr0, -Math.PI / 2, -Math.PI / 2 + TAU * pr); ctx.lineWidth = 2.8; ctx.strokeStyle = '#f39a1e'; ctx.stroke();
       ctx.setLineDash([3, 4]); ctx.lineDashOffset = -((now / 95) % 7);
-      ctx.beginPath(); ctx.arc(q.x, q.y, rr0 + 4.2, 0, Math.PI * 2); ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(243,154,30,.72)'; ctx.stroke();
+      ctx.beginPath(); ctx.arc(q.x, q.y, rr0 + 4.0, 0, TAU); ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(243,154,30,.75)'; ctx.stroke();
       ctx.setLineDash([]);
       const txt = Math.round(pr * 100) + '%';
       ctx.font = '800 10px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
-      const tw = ctx.measureText(txt).width + 10;
-      const bx = q.x - tw / 2, by = q.y + 17;
-      rr(ctx, bx, by, tw, 15, 7.5); ctx.fillStyle = 'rgba(255,255,255,.96)'; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(243,154,30,.7)'; ctx.stroke();
+      const tw = ctx.measureText(txt).width + 11;
+      const bx = q.x - tw / 2, by = q.y + 18;
+      rr(ctx, bx, by + 1, tw, 15, 7.5); ctx.fillStyle = 'rgba(30,50,76,.12)'; ctx.fill();
+      rr(ctx, bx, by, tw, 15, 7.5); ctx.fillStyle = 'rgba(255,255,255,.97)'; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(243,154,30,.72)'; ctx.stroke();
       ctx.fillStyle = '#c97806'; ctx.textAlign = 'center'; ctx.fillText(txt, q.x, by + 8); ctx.textAlign = 'left';
       ctx.font = '700 11px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
-      ctx.lineWidth = 3.4; ctx.strokeStyle = 'rgba(252,250,244,.94)'; ctx.strokeText(name, q.x + 10, q.y + 2); ctx.fillStyle = '#5c6f84'; ctx.fillText(name, q.x + 10, q.y + 2);
+      const qa = sxy(p.x, p.y);
+      ctx.lineWidth = 3.6; ctx.strokeStyle = 'rgba(248,251,254,.96)'; ctx.strokeText(name, qa.x + 11, qa.y + 2);
+      ctx.fillStyle = '#5b7087'; ctx.fillText(name, qa.x + 11, qa.y + 2);
     }
 
     // 7) 列车
     drawTrains();
 
-    // 8) 站名标签 + 线路色点 + 候车人数气泡
+    // 8) 站名标签 + 多线色条 + 候车人数气泡
     const occupied = [];
     const showAll = labelList.length <= 30 || view.scale >= 30;
     labelList.sort((a, b) => ((b.sel ? 9 : 0) + (b.badge ? 6 : 0) + (b.crowded ? 5 : 0) + (b.hub ? 4 : b.inter ? 2 : 0) + b.s.weight)
@@ -445,40 +563,47 @@
     for (const it of labelList) {
       if (!showAll && !it.hub && !it.inter && !it.badge && it.s.weight < 1.8 && !it.sel) continue;
       const fs = it.hub ? 13 : it.inter ? 12 : 11;
-      const nameFont = (it.hub || it.inter ? '800 ' : '600 ') + fs + 'px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+      const nameFont = (it.hub || it.inter ? '800 ' : '700 ') + fs + 'px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
       ctx.font = nameFont;
       const text = it.s.name; const tw = ctx.measureText(text).width + 8;
       const count = it.badge ? Math.max(0, Math.round(it.st.waiting)) : -1;
       const countTxt = count >= 0 ? (count === 0 ? '0' : count >= 10000 ? (count / 10000).toFixed(1) + '万' : count + '人') : '';
       let chipW = 0;
       if (count >= 0) { ctx.font = chipFont; chipW = Math.max(19, ctx.measureText(countTxt).width + 11); ctx.font = nameFont; }
-      const bx = it.q.x + it.r + 5, by = it.q.y - 8;
-      const dots = (it.liveLines.length > 1 || it.hub) ? it.liveLines.length : 0;
-      const fullW = tw + (chipW ? chipW + 3 : 0);
+      const bx = it.q.x + it.r + 6, by = it.q.y - 8;
+      const strips = (it.liveColors.length > 1 || it.hub) ? it.liveColors.length : 0;
+      const stripsW = strips ? strips * 9 - 2.5 : 0;
+      const fullW = Math.max(tw + (chipW ? chipW + 3 : 0), stripsW);
       if (bx + fullW > W - 4 || by > H - 4) continue;
-      const box = { x: bx, y: by, w: fullW, h: 15 + (dots ? 7 : 0) };
+      const box = { x: bx - 2, y: by, w: fullW + 4, h: 15 + (strips ? 7 : 0) };
       if (!it.sel && occupied.some(o => !(box.x + box.w < o.x || box.x > o.x + o.w || box.y + box.h < o.y || box.y > o.y + o.h))) continue;
       occupied.push(box);
-      ctx.font = nameFont;
-      ctx.lineWidth = 3.6; ctx.strokeStyle = 'rgba(252,250,244,.95)'; ctx.strokeText(text, bx + 2, by + 8);
-      ctx.fillStyle = it.sel ? '#1c56d8' : '#26384d'; ctx.fillText(text, bx + 2, by + 8);
+      if (it.sel) {
+        rr(ctx, bx - 3, by + 0.2, tw - 2, 15.2, 5); ctx.fillStyle = '#2f6bff'; ctx.fill();
+        ctx.font = nameFont; ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.fillText(text, bx + 2, by + 8.2);
+      } else {
+        ctx.font = nameFont;
+        ctx.lineWidth = 3.8; ctx.strokeStyle = 'rgba(247, 251, 255, .96)'; ctx.strokeText(text, bx + 2, by + 8);
+        ctx.fillStyle = '#1e3147'; ctx.fillText(text, bx + 2, by + 8);
+      }
       if (count >= 0) {
-        const cx = bx + tw + 2, cy = by + 0.3, ch = 14.4;
-        const col = it.crowded ? '#e2473c' : waitColor(count);
-        rr(ctx, cx, cy, chipW, ch, 7.2);
+        const cx = bx + tw + 3, cy = by + 0.2, ch = 14.6;
+        const col = it.crowded ? '#e5484d' : waitColor(count);
+        rr(ctx, cx, cy + 1, chipW, ch, 7.3); ctx.fillStyle = 'rgba(28, 46, 70, .14)'; ctx.fill();
+        rr(ctx, cx, cy, chipW, ch, 7.3);
         if (it.crowded) { ctx.fillStyle = col; ctx.fill(); }
         else {
-          ctx.fillStyle = 'rgba(255,255,255,.96)'; ctx.fill();
+          ctx.fillStyle = 'rgba(255,255,255,.97)'; ctx.fill();
           ctx.lineWidth = 1.15; ctx.strokeStyle = col; ctx.stroke();
         }
         ctx.font = chipFont; ctx.fillStyle = it.crowded ? '#fff' : col;
         ctx.textAlign = 'center'; ctx.fillText(countTxt, cx + chipW / 2, cy + ch / 2 + 0.6); ctx.textAlign = 'left';
       }
-      if (dots) {
-        let dx = bx + 4;
-        for (const lid of it.liveLines) {
-          ctx.beginPath(); ctx.arc(dx, by + 19.5, 2.1, 0, Math.PI * 2); ctx.fillStyle = sim.line(lid).color; ctx.fill();
-          ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.stroke(); dx += 6.4;
+      if (strips) {
+        let dx = bx + 1;
+        for (let k = 0; k < strips; k++) {
+          rr(ctx, dx, by + 19.2, 6.5, 3.4, 1.7); ctx.fillStyle = it.liveColors[k]; ctx.fill();
+          ctx.lineWidth = 0.8; ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.stroke(); dx += 9;
         }
       }
     }
@@ -492,7 +617,7 @@
           const pulse = 0.5 + 0.5 * Math.sin(now / 320 + (n.length % 5));
           ctx.setLineDash([4, 4]); ctx.lineDashOffset = -(now / 80) % 8;
           ctx.strokeStyle = 'rgba(238,146,20,' + (0.55 + pulse * 0.4) + ')'; ctx.lineWidth = 1.7;
-          ctx.beginPath(); ctx.arc(q.x, q.y, 10 + pulse * 2.5, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+          ctx.beginPath(); ctx.arc(q.x, q.y, 11 + pulse * 2.4, 0, TAU); ctx.stroke(); ctx.setLineDash([]);
         }
       }
     }
