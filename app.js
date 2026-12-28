@@ -128,6 +128,15 @@
   function rgba(h, a) { const c = hex2rgb(h); return 'rgba(' + c.join(',') + ',' + a + ')'; }
   function rr(c, x, y, w, h, r) { r = Math.min(r, Math.abs(w) / 2, Math.abs(h) / 2); c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); }
   function railScale() { return clamp(view.scale / 34, 0.62, 1.15); }
+  // 双轨描边：粗色轨 + 中心白缝，一条路径两层描边，弯折处自然对齐
+  function strokeRail(a, b, color, rs, dash, dashOff) {
+    ctx.save(); ctx.lineCap = 'round';
+    if (dash) { ctx.setLineDash(dash); ctx.lineDashOffset = dashOff || 0; }
+    const path = () => { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); };
+    path(); ctx.strokeStyle = color; ctx.lineWidth = 7.6 * rs; ctx.stroke();
+    path(); ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.lineWidth = 1.6 * rs; ctx.stroke();
+    ctx.restore();
+  }
 
   /* ---- 双轨绘制：两条平行彩轨 + 白色描边（参照口袋高铁） ---- */
   function drawDoubleRail(a, b, color, width, off, alpha, dash, dashOff, casing) {
@@ -201,7 +210,7 @@
     const N = sxy(ST[L.stations[nb]].x, ST[L.stations[nb]].y);
     let dx = Q.x - N.x, dy = Q.y - N.y; const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
     const nx = -dy, ny = dx, off = 2.3 * rs;
-    const maxPark = 9.4 * clamp(view.scale / 24, 0.85, 1.3) + len / 2 - 2;
+    const maxPark = 7.6 * clamp(view.scale / 24, 0.85, 1.25) + len / 2 - 2;
     const p0 = { x: Q.x - dx * maxPark + nx * off, y: Q.y - dy * maxPark + ny * off };
     const p2 = { x: Q.x + dx * maxPark - nx * off, y: Q.y + dy * maxPark - ny * off };
     const bulge = 11 * rs + len * 0.28;
@@ -213,7 +222,7 @@
   function drawTrainBody(len, h, color) {
     const r = h / 2, x0 = -len / 2, x1 = len / 2;
     // 远景（低倍率、多列车）用轻量画法，避免整网数百列车时逐车建渐变卡顿
-    if (h < 7.2) {
+    if (h < 6.8) {
       ctx.save(); ctx.translate(0.5, r * 0.4); ctx.fillStyle = 'rgba(20, 36, 60, .16)'; rr(ctx, x0 + 0.6, -r, len, h, r); ctx.fill(); ctx.restore();
       rr(ctx, x0, -r, len, h, r); ctx.fillStyle = '#ffffff'; ctx.fill(); ctx.lineWidth = 0.9; ctx.strokeStyle = '#364b63'; ctx.stroke();
       ctx.save(); rr(ctx, x0, -r, len, h, r); ctx.clip();
@@ -267,9 +276,9 @@
       const L = sim.line(r.lineId); const b = VIS[rid];
       if (!b.tr.length) continue;
       const model = sim.model(r.modelId); const cars = r.consist === 'long' && model.longOk ? 8 : model.cars;
-      const zf = clamp(view.scale / 42, 0.64, 1.2);
-      const capLen = (17.5 + (cars - 6) * 3.8) * zf;
-      const capH = 8.2 * clamp(zf, 0.88, 1.12);
+      const zf = clamp(view.scale / 46, 0.6, 1.08);
+      const capLen = (14.4 + (cars - 6) * 3.1) * zf;
+      const capH = 7.6 * clamp(zf, 0.88, 1.1);
       const rs = railScale(); const off = 2.3 * rs;
       // 折返线示意（细虚线小环）
       ctx.save(); ctx.lineCap = 'round'; ctx.setLineDash([2.4, 2.8]); ctx.lineWidth = 1.3; ctx.strokeStyle = 'rgba(82, 106, 134, .46)';
@@ -318,7 +327,7 @@
           ang = Math.atan2(dy, dx); segPx = Math.hypot(dx, dy) || 1;
         }
         const atStation = Math.abs(p - Math.round(p)) < 0.003;
-        const maxPark = 9.4 * clamp(view.scale / 24, 0.85, 1.3) + capLen / 2 - 2;
+        const maxPark = 7.6 * clamp(view.scale / 24, 0.85, 1.25) + capLen / 2 - 2;
         let backPx = 0;
         if (t.state === 'dwell') backPx = maxPark;
         else {
@@ -364,39 +373,48 @@
 
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
 
-    // 1) 规划线：统一浅灰虚线（不再用线路色，降低噪声）
-    ctx.save(); ctx.setLineDash([4, 7]); ctx.strokeStyle = 'rgba(148, 166, 188, .44)'; ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    for (const L of D.LINES) {
-      const pts = lineGeom(L.id);
-      for (let i = 0; i < L.segKm.length; i++) {
-        const seg = sim.segs[L.id + ':' + i]; if (seg.built || seg.building) continue;
-        const a = sxy(pts[i].x, pts[i].y), b = sxy(pts[i + 1].x, pts[i + 1].y); if (offscreen(a, b)) continue;
-        ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+    // 1) 规划线：只在「建设」面板打开时淡淡显示，平时隐藏不挡视线
+    const showPlan = ui.sheet === 'build';
+    if (showPlan) {
+      ctx.save(); ctx.lineCap = 'round'; ctx.setLineDash([4, 7]); ctx.lineWidth = 1.25;
+      for (const L of D.LINES) {
+        const pts = lineGeom(L.id); ctx.strokeStyle = rgba(L.color, 0.34);
+        ctx.beginPath(); let any = false;
+        for (let i = 0; i < L.segKm.length; i++) {
+          const seg = sim.segs[L.id + ':' + i]; if (seg.built || seg.building) continue;
+          const a = sxy(pts[i].x, pts[i].y), b = sxy(pts[i + 1].x, pts[i + 1].y); if (offscreen(a, b)) continue;
+          ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); any = true;
+        }
+        if (any) ctx.stroke();
       }
+      ctx.restore();
     }
-    ctx.stroke(); ctx.restore();
 
-    // 2) 已建线路：柔和投影 + 白色描边 + 彩色双轨
-    ctx.save(); ctx.beginPath();
+    // 2) 已建线路：按连续折线整体描边（弯折处不错位）；双轨 = 粗色轨 + 中心白缝
+    const RUNS = [];
     for (const L of D.LINES) {
-      const pts = lineGeom(L.id);
+      const pts = lineGeom(L.id); let cur = null;
       for (let i = 0; i < L.segKm.length; i++) {
-        const seg = sim.segs[L.id + ':' + i]; if (!seg.built) continue;
-        const a = sxy(pts[i].x, pts[i].y), b = sxy(pts[i + 1].x, pts[i + 1].y); if (offscreen(a, b)) continue;
-        ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+        const seg = sim.segs[L.id + ':' + i];
+        if (seg.built) {
+          const a = sxy(pts[i].x, pts[i].y), b = sxy(pts[i + 1].x, pts[i + 1].y);
+          if (!cur) { cur = [a]; RUNS.push({ L, pts: cur }); }
+          cur.push(b);
+        } else cur = null;
       }
     }
-    ctx.strokeStyle = 'rgba(34, 58, 88, .10)'; ctx.lineWidth = 11.4 * rs; ctx.stroke();
-    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 9.4 * rs; ctx.stroke();
-    ctx.restore();
-    for (const L of D.LINES) {
-      const pts = lineGeom(L.id);
-      for (let i = 0; i < L.segKm.length; i++) {
-        const seg = sim.segs[L.id + ':' + i]; if (!seg.built) continue;
-        const a = sxy(pts[i].x, pts[i].y), b = sxy(pts[i + 1].x, pts[i + 1].y); if (offscreen(a, b)) continue;
-        drawDoubleRail(a, b, L.color, 3.0 * rs, 2.3 * rs, 1, null, 0);
+    if (RUNS.length) {
+      ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.beginPath();
+      for (const r of RUNS) { ctx.moveTo(r.pts[0].x, r.pts[0].y); for (let k = 1; k < r.pts.length; k++) ctx.lineTo(r.pts[k].x, r.pts[k].y); }
+      ctx.strokeStyle = 'rgba(34, 58, 88, .10)'; ctx.lineWidth = 11.4 * rs; ctx.stroke();
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 9.4 * rs; ctx.stroke();
+      for (const r of RUNS) {
+        ctx.beginPath(); ctx.moveTo(r.pts[0].x, r.pts[0].y); for (let k = 1; k < r.pts.length; k++) ctx.lineTo(r.pts[k].x, r.pts[k].y);
+        ctx.strokeStyle = r.L.color; ctx.lineWidth = 7.6 * rs; ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.lineWidth = 1.6 * rs; ctx.stroke();
       }
+      ctx.restore();
     }
 
     // 3) 在建区间：橙色双虚轨 + 已建进度 + 施工头 + 目标站进度环
@@ -411,12 +429,12 @@
       const pr = clamp(s.progress || 0, 0, 1);
       ctx.setLineDash([]); ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 9.4 * rs;
       ctx.beginPath(); ctx.moveTo(start.x, start.y); ctx.lineTo(end.x, end.y); ctx.stroke();
-      drawDoubleRail(start, end, '#f39a1e', 2.6 * rs, 2.3 * rs, 0.95, [6.5, 5.5], -((now / 36) % 12));
+      strokeRail(start, end, '#f39a1e', rs, [6.5, 5.5], -((now / 36) % 12));
       if (pr > 0.003) {
         const mid = { x: start.x + (end.x - start.x) * pr, y: start.y + (end.y - start.y) * pr };
         ctx.setLineDash([]); ctx.strokeStyle = 'rgba(255,255,255,.92)'; ctx.lineWidth = 9.2 * rs;
         ctx.beginPath(); ctx.moveTo(start.x, start.y); ctx.lineTo(mid.x, mid.y); ctx.stroke();
-        drawDoubleRail(start, mid, L.color, 3.0 * rs, 2.3 * rs, 1, null, 0);
+        strokeRail(start, mid, L.color, rs, null, 0);
         const pulse = 0.5 + 0.5 * Math.sin(now / 180);
         ctx.beginPath(); ctx.arc(mid.x, mid.y, 8.5 + pulse * 4.5, 0, TAU); ctx.fillStyle = 'rgba(243,154,30,' + (0.14 + pulse * 0.14) + ')'; ctx.fill();
         ctx.beginPath(); ctx.arc(mid.x, mid.y, 5.4, 0, TAU); ctx.fillStyle = '#fff'; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#f39a1e'; ctx.stroke();
@@ -434,8 +452,8 @@
     for (const s of D.STATIONS_LIST) {
       if (sim.stations[s.name].built || targets[s.name]) continue;
       const p = ST[s.name], q = sxy(p.x, p.y); if (q.x < -12 || q.x > W + 12 || q.y < -12 || q.y > H + 12) continue;
-      ctx.beginPath(); ctx.arc(q.x, q.y, 2.4, 0, TAU); ctx.fillStyle = 'rgba(255,255,255,.92)'; ctx.fill();
-      ctx.lineWidth = 1.05; ctx.strokeStyle = 'rgba(148, 166, 188, .72)'; ctx.stroke();
+      ctx.beginPath(); ctx.arc(q.x, q.y, showPlan ? 2.3 : 2.0, 0, TAU); ctx.fillStyle = showPlan ? 'rgba(255,255,255,.92)' : 'rgba(255,255,255,.72)'; ctx.fill();
+      ctx.lineWidth = 1.0; ctx.strokeStyle = showPlan ? 'rgba(148, 166, 188, .68)' : 'rgba(148, 166, 188, .46)'; ctx.stroke();
     }
     ctx.restore();
 
@@ -607,6 +625,31 @@
         }
       }
     }
+    // 9) 待开通新站：绿色气泡 + 脉冲环，点击自动通车
+    OPEN_HITS = [];
+    const pendOpen = sim.pendingOpenings ? sim.pendingOpenings() : [];
+    for (const p of pendOpen) {
+      const q = sxy(ST[p.station].x, ST[p.station].y);
+      if (q.x < -70 || q.x > W + 70 || q.y < -60 || q.y > H + 60) continue;
+      const pulse = 0.5 + 0.5 * Math.sin(now / 320);
+      ctx.save();
+      ctx.setLineDash([4, 3.5]); ctx.lineDashOffset = -(now / 90) % 8;
+      ctx.strokeStyle = 'rgba(18,160,104,' + (0.5 + pulse * 0.38) + ')'; ctx.lineWidth = 1.7;
+      ctx.beginPath(); ctx.arc(q.x, q.y, 13 + pulse * 2.4, 0, TAU); ctx.stroke();
+      ctx.setLineDash([]);
+      const label = '通车 · ' + p.lineName;
+      ctx.font = '800 10.5px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+      const tw = ctx.measureText(label).width + 20;
+      const above = q.y > 92;
+      const bx = Math.max(6, Math.min(W - tw - 6, q.x - tw / 2));
+      const by = above ? q.y - 40 : q.y + 22;
+      ctx.beginPath(); ctx.moveTo(q.x, above ? q.y - 15 : q.y + 15); ctx.lineTo(q.x, above ? by + 20 : by); ctx.strokeStyle = 'rgba(18,160,104,.62)'; ctx.lineWidth = 1.4; ctx.stroke();
+      rr(ctx, bx, by + 1.5, tw, 19, 9.5); ctx.fillStyle = 'rgba(16, 70, 48, .18)'; ctx.fill();
+      rr(ctx, bx, by, tw, 19, 9.5); ctx.fillStyle = '#12a068'; ctx.fill();
+      ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(label, bx + tw / 2, by + 10); ctx.textAlign = 'left';
+      ctx.restore();
+      OPEN_HITS.push({ x: bx - 4, y: by - 4, w: tw + 8, h: 27, station: p.station, routeId: p.routeId });
+    }
     // 建设模式：可开工端点提示
     if (ui.sheet === 'build') {
       const seen = {};
@@ -675,10 +718,27 @@
     }
     return best;
   }
+  let OPEN_HITS = [];
+  function autoOpenRoute(routeId, station) {
+    const res = sim.extendRoute(routeId, station);
+    if (res.ok) { sim.save(); toast(res.msg, 1800); updateHud(true); if (ui.sheet && ui.sheet !== 'dispatch') renderSheet(); }
+    else toast(res.msg);
+    return res;
+  }
   function handleTap(x, y) {
+    // 1) 先判断是否点到「新站通车」气泡
+    for (const hit of OPEN_HITS) {
+      if (x >= hit.x && x <= hit.x + hit.w && y >= hit.y && y <= hit.y + hit.h) {
+        autoOpenRoute(hit.routeId, hit.station); return;
+      }
+    }
     const name = hitStation(x, y);
     if (!name) { if (ui.sheet && ui.sheet !== 'dispatch' && ui.sheet !== 'models') closeSheet(); return; }
     if (!sim.stations[name].built) { toast(name + ' 尚未通车，先在「建设」铺轨'); return; }
+    // 2) 点到待开通新站本身：直接自动通车
+    const pend = sim.pendingOpenings ? sim.pendingOpenings() : [];
+    const p = pend.find(p => p.station === name);
+    if (p) { autoOpenRoute(p.routeId, name); return; }
     openDispatch(name);
   }
 
@@ -751,7 +811,7 @@
   /* ---------------- 各面板 ---------------- */
   function renderTasks() {
     let h = '<div class="sheet-sub">完成铺轨任务可获得财政拨款，并解锁新车型</div>';
-    if (!sim.settings.oldPlayer) h += '<div class="card hl"><div class="card-name">新手引导 <span class="pill blue">第 1 天</span></div><div class="meta">① 点地图上的「罗湖」→ 选择车型与方向 → 发车；② 在「建设」铺轨到下一站后，到「线路管理 → 设置」把交路终点延长；③ 每日 06:00 结算并弹出日报。</div></div>';
+    if (!sim.settings.oldPlayer) h += '<div class="card hl"><div class="card-name">新手引导 <span class="pill blue">第 1 天</span></div><div class="meta">① 点地图上的「罗湖」→ 选择车型与方向 → 发车；② 在「建设」铺轨到下一站，完工后点地图上绿色「通车」气泡或新站即可自动通车；③ 每日 06:00 结算并弹出日报。</div></div>';
     for (const t of D.TASKS) {
       const done = sim.taskDone(t.id), cur = sim.tasks.current === t.id;
       h += '<div class="card ' + (cur ? 'hl' : '') + (done ? ' dim' : '') + '">' +
@@ -797,7 +857,7 @@
           '<div class="bar orange"><i class="live-fill" data-live-seg="' + s.id + '" style="width:' + Math.round((s.progress || 0) * 100) + '%"></i></div><div class="meta">' + g + ' 级 · ' + s.km.toFixed(2) + ' km · 完工后自动通车</div></div>';
       }
     }
-    h += '<div class="foot-note">提示：铺通新站后，记得在线路管理里把交路终点延长到新站，否则新站无法上客。</div>';
+    h += '<div class="foot-note">提示：新站铺通后地图上会出现绿色「通车」气泡，点击即可自动接入相邻交路；也可在线路管理里手动调整终点。</div>';
     return h;
   }
 
@@ -833,7 +893,7 @@
     const plan = sim.computeAutoPlan(); ui.autoPlan = plan;
     const buyTotal = plan.items.reduce((a, x) => a + (x.buy || 0), 0);
     const changeN = (plan.headwayChanges || []).length;
-    let h = '<div class="sheet-sub">' + sim.routes.length + ' 条交路' + (uiPauses() ? ' · 时钟暂停' : '') + '</div>';
+    let h = '<div class="sheet-sub">' + sim.routes.length + ' 条交路 · 运行中</div>';
     h += '<button class="card tap" style="display:block;width:100%;text-align:left;background:linear-gradient(135deg,#eef4ff,#fbfdff);border-color:#c9dcff" data-act="new-line">' +
       '<div class="card-row"><div class="card-name">＋ 快速开新线</div><span class="arrow" style="color:#2f6bff">›</span></div><div class="meta">选择起点与途经站，参考已有线路设置后开通</div></button>';
     h += '<div class="card hl"><div class="card-row"><div class="card-name">自动配车</div><span class="pill ' + ((plan.totalDeficit || changeN) ? (plan.totalDeficit && !plan.canFully ? 'orange' : 'on') : 'on') + '">' + ((plan.totalDeficit || changeN) ? (plan.totalDeficit && !plan.canFully ? '资金受限' : (plan.totalDeficit ? '本次可全部配足' : '建议调整间隔')) : '运力充足') + '</span></div>' +
@@ -1272,8 +1332,7 @@
 
   /* ---------------- HUD / 循环 ---------------- */
   function uiPauses() {
-    if (!$('modal').hidden || !$('boardModal').hidden) return true;
-    if ($('sheet').classList.contains('open')) return ['tasks', 'routes', 'stations', 'stats', 'settings', 'save', 'routesettings', 'newline'].indexOf(ui.sheet) >= 0;
+    // 打开菜单 / 线路详情 / 统计等任何面板都不暂停运行；只有 HUD 暂停键能让时钟停下
     return false;
   }
   let lastHud = 0;
@@ -1303,32 +1362,36 @@
   }
   function updateBuildStrip() {
     const el = $('buildStrip'); if (!el) return;
-    const list = [];
-    for (const id in sim.segs) { const s = sim.segs[id]; if (s.building) list.push(s); }
-    if (!list.length) {
-      if (!el.hidden) { el.hidden = true; el.innerHTML = ''; }
-      if (ui.sheet === 'build' && updateBuildStrip._key) { updateBuildStrip._key = ''; renderSheet(); }
+    const building = [];
+    for (const id in sim.segs) { const s = sim.segs[id]; if (s.building) building.push(s); }
+    const pending = sim.pendingOpenings ? sim.pendingOpenings() : [];
+    if (!building.length && !pending.length) {
+      el.hidden = true; el.innerHTML = ''; updateBuildStrip._key = '';
       return;
     }
     el.hidden = false;
-    let h = '';
-    list.slice(0, 3).forEach(s => {
-      const L = sim.line(s.line); const p = Math.round(clamp(s.progress || 0, 0, 1) * 100);
-      h += '<div class="bchip"><span class="bdot" style="background:' + L.color + '"></span><span class="btxt">' + L.name + ' ' + s.a + '—' + s.b + '</span><b>' + p + '%</b><i class="bbar"><em style="width:' + p + '%;background:' + L.color + '"></em></i></div>';
-    });
-    if (list.length > 3) h += '<div class="bchip more">+' + (list.length - 3) + ' 段在建</div>';
-    el.innerHTML = h;
-    if (ui.sheet === 'build') {
-      const key = list.map(s => s.id).join(',');
-      if (updateBuildStrip._key !== key) { updateBuildStrip._key = key; renderSheet(); }
-      else {
-        list.forEach(s => {
-          const v = Math.round(clamp(s.progress || 0, 0, 1) * 100);
-          document.querySelectorAll('[data-live-seg="' + s.id + '"].live-pct').forEach(n => { n.textContent = v + '%'; });
-          document.querySelectorAll('[data-live-seg="' + s.id + '"].live-fill').forEach(n => { n.style.width = v + '%'; });
-        });
-      }
-    } else updateBuildStrip._key = '';
+    const key = pending.map(p => p.station + '|' + p.routeId).join(',') + '#' + building.map(s => s.id).join(',');
+    if (updateBuildStrip._key !== key) {
+      updateBuildStrip._key = key;
+      let h = '';
+      pending.slice(0, 3).forEach(p => {
+        h += '<button class="bchip open-link" data-act="auto-open" data-id="' + esc(p.station) + '" data-route="' + p.routeId + '"><span class="bdot" style="background:' + p.color + '"></span><span class="btxt">新站 ' + esc(p.station) + ' · 接入' + esc(p.lineName) + '</span><b>通车 ›</b></button>';
+      });
+      if (pending.length > 3) h += '<div class="bchip more">+' + (pending.length - 3) + ' 个新站待通车</div>';
+      building.slice(0, 3).forEach(s => {
+        const L = sim.line(s.line); const p = Math.round(clamp(s.progress || 0, 0, 1) * 100);
+        h += '<div class="bchip"><span class="bdot" style="background:' + L.color + '"></span><span class="btxt">' + L.name + ' ' + s.a + '—' + s.b + '</span><b>' + p + '%</b><i class="bbar"><em style="width:' + p + '%;background:' + L.color + '"></em></i></div>';
+      });
+      if (building.length > 3) h += '<div class="bchip more">+' + (building.length - 3) + ' 段在建</div>';
+      el.innerHTML = h;
+      if (ui.sheet === 'build') renderSheet();
+    } else if (building.length) {
+      building.forEach(s => {
+        const v = Math.round(clamp(s.progress || 0, 0, 1) * 100);
+        document.querySelectorAll('[data-live-seg="' + s.id + '"].live-pct').forEach(n => { n.textContent = v + '%'; });
+        document.querySelectorAll('[data-live-seg="' + s.id + '"].live-fill').forEach(n => { n.style.width = v + '%'; });
+      });
+    }
   }
   function loop(now) {
     const dt = Math.min(0.1, (now - (loop.last || now)) / 1000); loop.last = now;
@@ -1344,6 +1407,10 @@
   }
 
   /* ---------------- 事件绑定 ---------------- */
+  $('buildStrip').addEventListener('click', e => {
+    const btn = e.target.closest('[data-act="auto-open"]'); if (!btn) return;
+    autoOpenRoute(btn.dataset.route, btn.dataset.id);
+  });
   $('dock').addEventListener('click', e => {
     const btn = e.target.closest('[data-tab]'); if (!btn) return;
     const tab = btn.dataset.tab;

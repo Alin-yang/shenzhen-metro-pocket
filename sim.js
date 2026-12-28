@@ -370,6 +370,52 @@
       r.lastDepart = { '1': -1e9, '-1': -1e9 }; r.departCount = 0; r.lateCount = 0;
       return { ok: true, msg: '交路已调整为 ' + L.stations[a] + '—' + L.stations[b] };
     }
+    // 待开通新站：已铺通但尚未被任何交路覆盖，且与本线某条交路端点相邻
+    pendingOpenings() {
+      const covered = {};
+      for (const r of this.routes) {
+        if (r.closed) continue;
+        const L = LINE[r.lineId];
+        for (let i = r.fromIdx; i <= r.toIdx; i++) covered[r.lineId + '|' + L.stations[i]] = 1;
+      }
+      const map = {};
+      for (const n of this._builtList) {
+        const d = DEF[n]; const lines = d.lines || [];
+        for (const lid of lines) {
+          const L = LINE[lid]; if (!L) continue;
+          const idx = L.stations.indexOf(n); if (idx < 0) continue;
+          if (covered[lid + '|' + n]) continue;
+          const left = idx > 0 && this.segs[lid + ':' + (idx - 1)] && this.segs[lid + ':' + (idx - 1)].built;
+          const right = idx < L.stations.length - 1 && this.segs[lid + ':' + idx] && this.segs[lid + ':' + idx].built;
+          if (!left && !right) continue;
+          for (const r of this.routes) {
+            if (r.closed || r.lineId !== lid) continue;
+            const canLeft = left && r.toIdx === idx - 1, canRight = right && r.fromIdx === idx + 1;
+            if (!canLeft && !canRight) continue;
+            const cand = { station: n, lineId: lid, lineName: L.name, nick: L.nick, color: L.color, routeId: r.id, routeLabel: L.name + ' ' + this.routeName(r), trains: r.trains.length, span: r.toIdx - r.fromIdx };
+            const cur = map[n];
+            if (!cur || cand.trains > cur.trains || (cand.trains === cur.trains && cand.span > cur.span)) map[n] = cand;
+          }
+        }
+      }
+      return Object.values(map);
+    }
+    // 自动通车：把相邻站并入交路端点（保留在途列车，不重置运行）
+    extendRoute(routeId, stationName) {
+      const r = this.routeById[routeId]; if (!r || r.closed) return { ok: false, msg: '交路不存在' };
+      const L = LINE[r.lineId]; const idx = L.stations.indexOf(stationName);
+      if (idx < 0) return { ok: false, msg: '该站不在本线' };
+      let a = r.fromIdx, b = r.toIdx;
+      if (idx === a - 1) {
+        const sg = this.segs[r.lineId + ':' + idx]; if (!sg || !sg.built || sg.closed) return { ok: false, msg: '区间尚未铺通' };
+        a = idx;
+      } else if (idx === b + 1) {
+        const sg = this.segs[r.lineId + ':' + b]; if (!sg || !sg.built || sg.closed) return { ok: false, msg: '区间尚未铺通' };
+        b = idx;
+      } else return { ok: false, msg: '新站不与交路端点相邻' };
+      r.fromIdx = a; r.toIdx = b; this._buildStops(r);
+      return { ok: true, route: r, msg: '已自动通车 · ' + L.name + ' 交路延伸至 ' + stationName };
+    }
     setRouteHeadway(routeId, sec) {
       const r = this.routeById[routeId]; if (!r) return false;
       r.headway = clamp(sec, P.minHeadwaySec, P.maxHeadwaySec); r.lastDepart = { '1': -1e9, '-1': -1e9 };
