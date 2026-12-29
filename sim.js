@@ -9,8 +9,9 @@
   const DEF = D.STATIONS;
   const MODEL = {}; D.TRAINS.forEach(t => { MODEL[t.id] = t; });
   const TASK = {}; D.TASKS.forEach(t => { TASK[t.id] = t; });
+  const ELEVATED = {}; (D.ELEVATED_SEGS || []).forEach(id => { ELEVATED[id] = 1; });
   const SEGDEF = {};
-  D.LINES.forEach(l => { for (let i = 0; i < l.segKm.length; i++) SEGDEF[l.id + ':' + i] = { id: l.id + ':' + i, line: l.id, i, a: l.stations[i], b: l.stations[i + 1], km: l.segKm[i] }; });
+  D.LINES.forEach(l => { for (let i = 0; i < l.segKm.length; i++) SEGDEF[l.id + ':' + i] = { id: l.id + ':' + i, line: l.id, i, a: l.stations[i], b: l.stations[i + 1], km: l.segKm[i], elevated: !!ELEVATED[l.id + ':' + i] }; });
   const LINELIST = D.LINES.map(l => l.id); const LINEIDX = {}; LINELIST.forEach((id, i) => { LINEIDX[id] = i; });
   const LONG_FACTOR = 1.333;
   // ---------------- 通勤潮汐模型：早高峰居住区 → 就业区，晚高峰就业区 → 居住区 ----------------
@@ -30,6 +31,19 @@
     { m: 10, d: 1, d2: 7, name: '国庆黄金周', icon: '🎉', mul: 1.30, tip: '国庆黄金周客流较平日上升约 30%' },
     { m: 12, d: 31, name: '跨年夜', icon: '🎆', mul: 1.20, tip: '跨年夜客流较平日上升约 20%' },
   ];
+  // A 批：城市天气系统（8 类天气，按 CITY.climate 逐月权重由游戏时钟驱动）
+  // demand/hub/res：客流乘数（全网/枢纽/居住区）；speed：露天高架区段运行时间乘数；fault：故障倾向权重
+  const WEATHER_DEFS = {
+    clear:    { name: '晴', icon: '☀', alert: '', demand: 1,    hub: 1,    res: 1,    speed: 1,    fault: 1,    transfer: 1,    desc: '天气晴朗，线网运行平稳。', advice: '常规运营即可，可趁客流平稳安排站台维护。' },
+    cloudy:   { name: '多云', icon: '⛅', alert: '', demand: 1,    hub: 1,    res: 1,    speed: 1,    fault: 1,    transfer: 1,    desc: '多云间晴，客流与运行无异常。', advice: '保持既定班次与配车计划。' },
+    overcast: { name: '阴', icon: '☁', alert: '', demand: 0.99, hub: 1.01, res: 0.99, speed: 1,    fault: 1,    transfer: 1,    desc: '阴天，全市客流基本平稳。', advice: '关注午后可能出现的短时降雨。' },
+    rain:     { name: '降雨', icon: '🌧', alert: '', demand: 1.08, hub: 1.16, res: 0.94, speed: 1.06, fault: 1.1, transfer: 1.08, desc: '雨天进站客流上升，换乘通道湿滑、站台滞留略增。', advice: '早高峰前适当加密班次，留意枢纽站候车积压。' },
+    storm:    { name: '雷暴', icon: '⛈', alert: 'orange', demand: 1.14, hub: 1.22, res: 0.90, speed: 1.18, fault: 1.6, transfer: 1.12, desc: '雷电伴强降雨，露天及高架区段限速，信号故障风险上升。', advice: '提前为高架线路备车，缩短间隔并关注信号故障预警。' },
+    wind:     { name: '大风', icon: '💨', alert: 'yellow', demand: 0.96, hub: 1.05, res: 0.91, speed: 1.22, fault: 1.3, transfer: 1.05, desc: '大风影响高架区段运行，乘客候车耐心下降。', advice: '高架线路适当降速保安全，增开班次缩短候车时间。' },
+    fog:      { name: '回南天 / 雾', icon: '🌫', alert: '', demand: 0.98, hub: 1.02, res: 0.98, speed: 1.08, fault: 1.1, transfer: 1.10, desc: '湿度高、能见度下降，换乘步行与地面段运行略慢。', advice: '保持站内引导，适当放宽换乘缓冲时间。' },
+    heat:     { name: '高温', icon: '☀', alert: 'yellow', demand: 0.97, hub: 1.03, res: 0.97, speed: 1,    fault: 1.05, transfer: 1,    desc: '高温天气，车厢空调负荷与乘客舒适度诉求上升。', advice: '留意空调与拥挤类乘客诉求，高峰保障运力。' },
+  };
+  const WEATHER_CODES = Object.keys(WEATHER_DEFS);
   const DAILY_KINDS = ['pax', 'revenue', 'serveRate', 'build', 'expand', 'headway', 'shortturn', 'satEnd', 'noCrowd', 'ticket'];
   // A 批：可解释的乘客诉求工单（乘客画像 / 根因类型）
   const TICKET_KINDS = ['headway', 'addTrain', 'platform', 'delay', 'event', 'satisfaction', 'crowd'];
@@ -130,7 +144,7 @@
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-29n';
+      this.build = '2026-12-29o';
       this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
@@ -175,7 +189,7 @@
       this.history = []; this.cumulative = 0; this.hourly = new Array(24).fill(0);
       this.yearStats = this._blankYear(P.startYear || 2026); this.lastAnnual = null;
       this.counters = { route: 1, train: 1, event: 1, mail: 1 };
-      this.settings = { dailyReport: true, oldPlayer: false, muted: false, sfx: true, waitBadge: true, heatMap: true, mapBase: 'road', tracks: [true, false, false, false, false, false], musicTrack: 0 };
+      this.settings = { dailyReport: true, oldPlayer: false, muted: false, sfx: true, waitBadge: true, heatMap: true, mapBase: 'road', tracks: [true, false, false, false, false, false], musicTrack: 0, weatherMode: 'random', weatherFx: true, weatherSfx: true };
       this.lastReport = null; this._satT = -1;
       this._builtList = []; this._builtKm = 0; this._building = new Set(); this._shareHour = -1;
       this.buildDir = { L1: 1 };
@@ -195,6 +209,8 @@
       this._ticketT = -1e9; this._ticketCheckT = -1e9;
       this._newDaily(1);
       this._checkAchievements();
+      this._weatherNotices = [];
+      this.weather = this._makeWeather('clear', { dur: 4 * 3600, source: 'random' });
       if (!skipSave) { this._allowDowngrade = true; this._saveStore(); this._allowDowngrade = false; }
     }
 
@@ -216,6 +232,7 @@
     route(id) { return this.routeById[id]; }
     station(name) { return this.stations[name]; }
     stationDef(name) { return DEF[name]; }
+    segDef(id) { return SEGDEF[id] || null; }
     capOf(name) { const st = this.stations[name]; return st.platforms * P.capPerPlatform[DEF[name].tier]; }
     platformExpandCost(name) {
       const st = this.stations[name]; const d = DEF[name];
@@ -936,19 +953,119 @@
       if (!cands.length) return null;
       return cands[Math.floor(this._rnd() * cands.length)];
     }
+    /* ---------------- A 批：天气状态机与运营影响 ---------------- */
+    _weatherMul(key) {
+      const w = this.weather; if (!w || !WEATHER_DEFS[w.code]) return 1;
+      const d = WEATHER_DEFS[w.code];
+      if (w.code === 'clear' || w.code === 'cloudy' || w.code === 'overcast') return 1;
+      if (w.level === 2 && w.code === 'rain') {
+        if (key === 'demand') return 1.15;
+        if (key === 'hub') return 1.22;
+        if (key === 'speed') return 1.10;
+      } else if (w.level === 2 && w.code === 'wind') {
+        if (key === 'demand') return 0.84;
+        if (key === 'hub') return 0.96;
+        if (key === 'res') return 0.76;
+        if (key === 'speed') return 1.32;
+        if (key === 'fault') return 1.8;
+      }
+      return d[key] != null ? d[key] : 1;
+    }
+    _makeWeather(code, opts) {
+      opts = opts || {};
+      const d = WEATHER_DEFS[code] || WEATHER_DEFS.clear;
+      const cl = D.CITY.climate || {};
+      const m = this.dateParts(this.day).m;
+      const base = (cl.monthlyTemp && cl.monthlyTemp[m - 1]) || 23;
+      const temp = opts.temp != null ? opts.temp : Math.round(base + (this._rnd() * 4 - 2) - (code === 'rain' || code === 'storm' ? 2 : 0) + (code === 'heat' ? 3 : 0));
+      const wind = opts.wind != null ? opts.wind : (opts.level === 2 && code === 'wind' ? 10 : code === 'wind' || code === 'storm' ? 6 : (cl.windBase || 2) + Math.floor(this._rnd() * 2));
+      const alert = opts.alert != null ? opts.alert : (opts.level === 2 && code === 'wind' ? 'orange' : d.alert || '');
+      return {
+        code, level: opts.level || 1, temp, wind, alert, source: opts.source || 'random',
+        since: this.simTime, until: opts.until != null ? opts.until : this.simTime + (opts.dur || 4 * 3600),
+        name: d.name, icon: d.icon, desc: d.desc, advice: d.advice,
+      };
+    }
+    _weatherPick() {
+      const cl = D.CITY.climate || {};
+      const m = this.dateParts(this.day).m;
+      const wts = (cl.weights && cl.weights[m - 1]) || {};
+      let sum = 0; for (const c of WEATHER_CODES) sum += Math.max(0, wts[c] || 0);
+      let r = this._rnd() * sum, code = 'clear';
+      for (const c of WEATHER_CODES) { r -= Math.max(0, wts[c] || 0); if (r <= 0) { code = c; break; } }
+      const dur = (3 + Math.floor(this._rnd() * 5)) * 3600;
+      let level = 1;
+      if (code === 'rain' && this._rnd() < (m >= 4 && m <= 9 ? 0.45 : 0.18)) level = 2;
+      if (code === 'wind' && this._rnd() < (m >= 7 && m <= 9 ? 0.35 : 0.10)) level = 2;
+      return this._makeWeather(code, { level, dur });
+    }
+    _updateWeather() {
+      const mode = this.settings && this.settings.weatherMode;
+      if (mode === 'off') {
+        if (!this.weather || this.weather.code !== 'clear' || this.weather.source !== 'off') this.weather = this._makeWeather('clear', { until: Infinity, source: 'off' });
+        return;
+      }
+      const w = this.weather;
+      if (w && this.simTime < (w.until || 0)) return;
+      const next = this._weatherPick();
+      this.weather = next;
+      (this._weatherNotices = this._weatherNotices || []).push({
+        code: next.code, level: next.level, alert: next.alert, title: this.weatherInfo().name,
+        text: '天气变化 · ' + this.weatherInfo().name + '：' + next.desc,
+      });
+    }
+    setLiveWeather(info) {
+      if (!info || !WEATHER_DEFS[info.code]) return false;
+      const w = this._makeWeather(info.code, {
+        level: info.level || 1, temp: info.temp, wind: info.wind, alert: info.alert || '', source: 'live',
+        until: this.simTime + Math.max(3600, 86400 - this.dayTime),
+      });
+      w.liveDay = this.day;
+      this.weather = w;
+      (this._weatherNotices = this._weatherNotices || []).push({
+        code: w.code, level: w.level, alert: w.alert, title: this.weatherInfo().name, live: true,
+        text: '深圳实况天气 · ' + this.weatherInfo().name + '：' + w.desc,
+      });
+      return true;
+    }
+    weatherInfo() {
+      const w = this.weather; if (!w) return null;
+      const d = WEATHER_DEFS[w.code] || WEATHER_DEFS.clear;
+      const rem = Math.max(0, (w.until || 0) - this.simTime);
+      const name = w.level === 2 ? (w.code === 'wind' ? '台风' : '大雨') : (w.code === 'rain' ? '阵雨' : d.name);
+      const desc = w.level === 2 && w.code === 'wind' ? '台风影响，露天高架区段显著限速，枢纽客流与出行结构同时变化。'
+        : (w.level === 2 && w.code === 'rain' ? '持续强降雨，进站客流与站台滞留明显上升，露天区段限速。' : d.desc);
+      return {
+        code: w.code, level: w.level, name, icon: d.icon, temp: w.temp, wind: w.wind,
+        alert: w.alert, source: w.source, desc, advice: d.advice,
+        demandMul: this._weatherMul('demand'), speedMul: this._weatherMul('speed'), faultMul: this._weatherMul('fault'),
+        elevatedOnly: true, remain: rem, liveDay: w.liveDay || 0,
+      };
+    }
+    consumeWeatherNotices() { const n = this._weatherNotices || []; this._weatherNotices = []; return n; }
+
     demandMulAt(name) {
       let m = 1; const h = this.holidayInfo(); if (h) m *= h.mul;
+      const dm = this._weatherMul('demand'), hm = this._weatherMul('hub'), rm = this._weatherMul('res');
+      if (dm !== 1 || hm !== 1 || rm !== 1) {
+        const def = DEF[name] || {};
+        const isRes = /res/.test(String(def.type || ''));
+        m *= def.tier === 'hub' ? hm : (isRes ? rm : dm);
+      }
       const act = this.events && this.events.active;
+      const wetNow = this.weather && (this.weather.code === 'rain' || this.weather.code === 'storm');
       if (act) for (const ev of act) {
-        if (ev.kind === 'rain') m *= ev.mul || 1.15;
+        if (ev.kind === 'rain' && !wetNow) m *= ev.mul || 1.15;
         else if (ev.kind === 'crowd' && ev.station === name) m *= ev.mul || 2.2;
       }
       return m;
     }
-    _travelMul(lineId) {
+    _travelMul(lineId, segId) {
+      let m = 1;
+      if (segId && ELEVATED[segId]) { const sm = this._weatherMul('speed'); if (sm > 1) m *= sm; }
       const act = this.events && this.events.active;
-      if (act) for (const ev of act) if (ev.kind === 'fault' && ev.lineId === lineId) return ev.mul || 1.35;
-      return 1;
+      if (act) for (const ev of act) if (ev.kind === 'fault' && ev.lineId === lineId) return m * (ev.mul || 1.35);
+      return m;
     }
     _makeEvent(kind) {
       const now = this.simTime;
@@ -957,7 +1074,8 @@
         const lines = []; for (const r of this.routes) { if (!r.closed && r.trains.length && lines.indexOf(r.lineId) < 0) lines.push(r.lineId); }
         if (!lines.length) return null;
         const lid = lines[Math.floor(this._rnd() * lines.length)]; const L = LINE[lid];
-        return { id: 'E' + (this.counters.event++), kind: 'fault', icon: '🛠', title: L.name + ' 信号故障', desc: L.name + '（' + L.nick + '）出现信号故障，列车区间运行时间增加约 35%，预计持续 2 小时。', tip: '可增派车辆或调整间隔缓解，事件结束时满意度不低于 80% 即可获得奖励。', mul: 1.35, start: now, end: now + 2 * 3600, station: '', lineId: lid };
+        const wf = this.weather && (this.weather.code === 'storm' || this.weather.code === 'wind' || this.weather.code === 'rain') ? '受' + this.weatherInfo().name + '影响，' : '';
+        return { id: 'E' + (this.counters.event++), kind: 'fault', icon: '🛠', title: L.name + ' 信号故障', desc: wf + L.name + '（' + L.nick + '）出现信号故障，列车区间运行时间增加约 35%，预计持续 2 小时。', tip: '可增派车辆或调整间隔缓解，事件结束时满意度不低于 80% 即可获得奖励。', mul: 1.35, start: now, end: now + 2 * 3600, station: '', lineId: lid };
       }
       if (kind === 'crowd') {
         const name = this._venueStation(); if (!name) return null; const st = this.stations[name];
@@ -969,8 +1087,13 @@
       const e = this.events; if (!e) return;
       const actKinds = {}; for (const ev of e.active) actKinds[ev.kind] = 1;
       const kinds = [];
-      if (!actKinds.fault && this.routes.some(r => !r.closed && r.trains.length)) kinds.push('fault');
-      if (!actKinds.rain) kinds.push('rain');
+      const fm = this._weatherMul('fault');
+      if (!actKinds.fault && this.routes.some(r => !r.closed && r.trains.length)) {
+        const fn = fm >= 1.5 ? 3 : (fm > 1.1 ? 2 : 1);
+        for (let i = 0; i < fn; i++) kinds.push('fault');
+      }
+      const wetNow = this.weather && (this.weather.code === 'rain' || this.weather.code === 'storm');
+      if (!actKinds.rain && !wetNow) kinds.push('rain');
       if (!actKinds.crowd && this._venueStation()) kinds.push('crowd');
       let ev = null;
       if (kinds.length) ev = this._makeEvent(kinds[Math.floor(this._rnd() * kinds.length)]);
@@ -1374,6 +1497,7 @@
       return { stations: stations.slice(0, 4), segs, routes: routes.slice(0, 3) };
     }
     _tickSystems() {
+      this._updateWeather();
       this._updateDailyTasks();
       this._checkAchievements();
       this._updateEvents();
@@ -1491,7 +1615,7 @@
     routeRoundTripSec(route) {
       const stops = route._stops || [route.fromIdx, route.toIdx]; let one = 0;
       for (let k = 1; k < stops.length; k++) {
-        for (let i = stops[k - 1]; i < stops[k]; i++) one += this.segTravelSec(this.segs[route.lineId + ':' + i]) * this._travelMul(route.lineId);
+        for (let i = stops[k - 1]; i < stops[k]; i++) one += this.segTravelSec(this.segs[route.lineId + ':' + i]) * this._travelMul(route.lineId, route.lineId + ':' + i);
         one += 55;
       }
       return 2 * one + 2 * P.turnSec;
@@ -2022,7 +2146,7 @@
               if (ns === undefined) { t.state = 'TURN'; t.timer = 2; continue; }
               const nxt = t.cur + t.dir;
               const seg = this.segs[route.lineId + ':' + Math.min(t.cur, nxt)];
-              t.state = 'RUN'; t.progress = 0; t.segId = seg.id; t.toIdx = nxt; t.runTime = this.segTravelSec(seg) * this._travelMul(seg.line);
+              t.state = 'RUN'; t.progress = 0; t.segId = seg.id; t.toIdx = nxt; t.runTime = this.segTravelSec(seg) * this._travelMul(seg.line, seg.id);
             }
           }
         } else if (t.state === 'RUN') {
@@ -2042,7 +2166,7 @@
               // 区间快车时段刚结束：空车通过至终点回库，不中途乘降
               const nxt = t.cur + t.dir;
               const seg = this.segs[route.lineId + ':' + Math.min(t.cur, nxt)];
-              t.state = 'RUN'; t.progress = 0; t.segId = seg.id; t.toIdx = nxt; t.runTime = this.segTravelSec(seg) * this._travelMul(seg.line);
+              t.state = 'RUN'; t.progress = 0; t.segId = seg.id; t.toIdx = nxt; t.runTime = this.segTravelSec(seg) * this._travelMul(seg.line, seg.id);
             } else if (isStop) {
               this._alightAt(t, route, L.stations[t.cur]);
               this._boardAt(t, route, t.cur);
@@ -2051,7 +2175,7 @@
             } else {
               const nxt = t.cur + t.dir;
               const seg = this.segs[route.lineId + ':' + Math.min(t.cur, nxt)];
-              t.state = 'RUN'; t.progress = 0; t.segId = seg.id; t.toIdx = nxt; t.runTime = this.segTravelSec(seg) * this._travelMul(seg.line);
+              t.state = 'RUN'; t.progress = 0; t.segId = seg.id; t.toIdx = nxt; t.runTime = this.segTravelSec(seg) * this._travelMul(seg.line, seg.id);
             }
           }
         } else break;
@@ -2324,6 +2448,7 @@
           stations: st, segs: sg, tasks: this.tasks, today: this.today, history: this.history,
           cumulative: this.cumulative, counters: this.counters, settings: this.settings, hourly: this.hourly, yearStats: this.yearStats, buildDir: this.buildDir || {},
           daily: this.daily, achv: this.achv, ratings: this.ratings, events: this.events,
+          weather: this.weather ? { code: this.weather.code, level: this.weather.level, temp: this.weather.temp, wind: this.weather.wind, alert: this.weather.alert, source: this.weather.source, since: this.weather.since, until: this.weather.until, name: this.weather.name, icon: this.weather.icon, desc: this.weather.desc, advice: this.weather.advice, liveDay: this.weather.liveDay || 0 } : null,
           mail: this.mail ? { feed: this.mail.feed, unread: this.mail.unread, tickets: this.mail.tickets, stats: this.mail.stats, seq: this.mail.seq, lastTicketAt: this.mail.lastTicketAt, lastSurveyAt: this.mail.lastSurveyAt } : null,
         },
       });
@@ -2485,6 +2610,8 @@
       this.settings = {
         dailyReport: sv2.dailyReport !== false, oldPlayer: !!sv2.oldPlayer, muted: !!sv2.muted, sfx: sv2.sfx !== false, waitBadge: sv2.waitBadge !== false, heatMap: sv2.heatMap !== false,
         mapBase: (sv2.mapBase === 'std' || sv2.mapBase === 'sat' || sv2.mapBase === 'road') ? sv2.mapBase : 'road', tracks, musicTrack: Math.min(4, Math.max(0, int(sv2.musicTrack, 0))),
+        weatherMode: (sv2.weatherMode === 'live' || sv2.weatherMode === 'off' || sv2.weatherMode === 'random') ? sv2.weatherMode : 'random',
+        weatherFx: sv2.weatherFx !== false, weatherSfx: sv2.weatherSfx !== false,
       };
 
       this.buildDir = {};
@@ -2587,6 +2714,23 @@
         this._newDaily(remain);
       } else {
         for (const t of this.daily.tasks) { if (t.done) continue; const r = this._dailyTaskValue(t); t.val = r.val; t.pct = r.pct; }
+      }
+      // ---- A 批：天气（旧档缺省为晴，不改动历史进度） ----
+      this._weatherNotices = [];
+      const sw = s.weather;
+      if (sw && typeof sw === 'object' && WEATHER_DEFS[sw.code]) {
+        const wd = WEATHER_DEFS[sw.code];
+        this.weather = {
+          code: sw.code, level: sw.level === 2 ? 2 : 1, temp: int(sw.temp, 23), wind: Math.max(0, int(sw.wind, 2)),
+          alert: typeof sw.alert === 'string' ? sw.alert : (wd.alert || ''),
+          source: (sw.source === 'live' || sw.source === 'off' || sw.source === 'random') ? sw.source : 'random',
+          since: Math.max(0, num(sw.since, 0)), until: num(sw.until, this.simTime + 3600),
+          name: typeof sw.name === 'string' ? sw.name : wd.name, icon: wd.icon,
+          desc: typeof sw.desc === 'string' ? sw.desc : wd.desc, advice: typeof sw.advice === 'string' ? sw.advice : wd.advice,
+          liveDay: Math.max(0, int(sw.liveDay, 0)),
+        };
+      } else {
+        this.weather = this._makeWeather('clear', { dur: 4 * 3600, source: 'random' });
       }
       this._checkAchievements();
       return this;

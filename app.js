@@ -6,7 +6,7 @@
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   // 启动阶段不写盘：先核对全部存档来源，防止新空档覆盖旧进度（见 recoverFromIDB）
   let sim = new MetroSim({ skipInitialSave: true });
-  window.__metro = { get sim() { return sim; }, get view() { return view; }, get ui() { return ui; }, get audio() { return AudioBox; } };
+  window.__metro = { get sim() { return sim; }, get view() { return view; }, get ui() { return ui; }, get audio() { return AudioBox; }, get weatherFx() { return WeatherFX; }, get weatherAudio() { return WeatherAudio; } };
 
   const AUTO = MetroSim.SAVE_KEYS.main, BACKUP = MetroSim.SAVE_KEYS.backup, SNAPS = MetroSim.SAVE_KEYS.snaps;
   const IDB_BOOT_KEYS = ['autosave', 'snapshot_best'];
@@ -757,6 +757,66 @@
     return s.muted ? '已关闭' : (m.name + ' · ' + m.style);
   }
 
+  /* ---- A 批：天气环境音（复用 AudioBox 白噪声缓冲，独立于背景音乐，受静音与天气音效开关控制） ---- */
+  const WeatherAudio = {
+    src: null, gain: null, filter: null, mode: '', nextThunder: 0,
+    update() {
+      const s = sim.settings || {}, w = sim.weather || {};
+      const want = (!s.muted && s.weatherSfx !== false && AudioBox.unlocked && (w.code === 'rain' || w.code === 'storm' || w.code === 'wind')) ? (w.code === 'wind' ? 'wind' : 'rain') : '';
+      const c = AudioBox.ensure();
+      if (!c || c.state !== 'running' || !want) {
+        if (this.gain && c) { try { this.gain.gain.setTargetAtTime(0.0001, c.currentTime, 0.25); } catch (e) {} }
+        this.mode = '';
+        return;
+      }
+      if (this.mode !== want) {
+        try {
+          if (!this.src && AudioBox.noiseBuf) {
+            const src = c.createBufferSource(); src.buffer = AudioBox.noiseBuf; src.loop = true;
+            const f = c.createBiquadFilter(); const g = c.createGain(); g.gain.value = 0.0001;
+            src.connect(f); f.connect(g); g.connect(c.destination); src.start();
+            this.src = src; this.filter = f; this.gain = g;
+          }
+          if (this.filter && this.gain) {
+            const t = c.currentTime;
+            if (want === 'rain') {
+              this.filter.type = 'lowpass'; this.filter.frequency.setTargetAtTime(w.code === 'storm' ? 1600 : 1100, t, 0.4);
+              this.gain.gain.setTargetAtTime(w.level === 2 ? 0.038 : 0.022, t, 0.4);
+            } else {
+              this.filter.type = 'bandpass'; this.filter.frequency.setTargetAtTime(340, t, 0.4); this.filter.Q.value = 0.7;
+              this.gain.gain.setTargetAtTime(w.level === 2 ? 0.04 : 0.022, t, 0.4);
+            }
+            this.mode = want;
+          }
+        } catch (e) {}
+      }
+      if (w.code === 'storm' && performance.now() >= this.nextThunder) {
+        this.nextThunder = performance.now() + 5000 + Math.random() * 9000;
+        this.thunder();
+      }
+    },
+    thunder() {
+      const c = AudioBox.ctx; if (!c || c.state !== 'running') return;
+      const t = c.currentTime + 0.02;
+      try {
+        const o = c.createOscillator(); o.type = 'sine'; o.frequency.setValueAtTime(72, t); o.frequency.exponentialRampToValueAtTime(32, t + 1.1);
+        const g = c.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.065, t + 0.06); g.gain.exponentialRampToValueAtTime(0.0001, t + 1.3);
+        o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + 1.4);
+        if (AudioBox.noiseBuf) {
+          const n = c.createBufferSource(); n.buffer = AudioBox.noiseBuf; n.loop = true;
+          const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.setValueAtTime(220, t);
+          const ng = c.createGain(); ng.gain.setValueAtTime(0.0001, t); ng.gain.exponentialRampToValueAtTime(0.045, t + 0.04); ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.9);
+          n.connect(f); f.connect(ng); ng.connect(c.destination); n.start(t); n.stop(t + 1.0);
+        }
+      } catch (e) {}
+    },
+    stop() {
+      const c = AudioBox.ctx;
+      if (this.gain && c) { try { this.gain.gain.setTargetAtTime(0.0001, c.currentTime, 0.15); } catch (e) {} }
+      this.mode = '';
+    },
+  };
+
   /* ---------------- 状态 ---------------- */
   const ui = {
     sheet: null, args: {}, selStation: '罗湖',
@@ -789,10 +849,95 @@
   const view = { cx: 0, cy: 0, scale: 18, inited: false, shiftY: 0, shiftTarget: 0 };
   let minScale = 6;
 
+  /* ---- A 批：独立天气粒子层（不触碰主地图 Canvas，pointer-events:none） ---- */
+  const wCanvas = $('weatherCanvas'), wCtx = wCanvas ? wCanvas.getContext('2d') : null;
+  const WeatherFX = {
+    drops: [], streaks: [], flash: 0, nextFlash: 0, code: '',
+    ensure() {
+      const w = sim.weather || { code: 'clear', level: 1 };
+      const key = w.code + ':' + w.level;
+      if (this.code === key && this.drops.length) return;
+      this.code = key;
+      const n = Math.min(W < 420 ? 90 : 160, Math.max(0, Math.round(W * H / 5200)));
+      this.drops = [];
+      for (let i = 0; i < n; i++) this.drops.push({ x: Math.random() * W, y: Math.random() * H, v: 240 + Math.random() * 260, len: 8 + Math.random() * 12 });
+      const sn = Math.min(W < 420 ? 24 : 40, Math.max(0, Math.round(W * H / 22000)));
+      this.streaks = [];
+      for (let i = 0; i < sn; i++) this.streaks.push({ x: Math.random() * W, y: Math.random() * H, v: 120 + Math.random() * 220, len: 24 + Math.random() * 46 });
+    },
+    draw(dt, paused) {
+      if (!wCtx || !wCanvas) return;
+      const s = sim.settings || {}, w = sim.weather || {};
+      wCtx.setTransform(1, 0, 0, 1, 0, 0);
+      wCtx.clearRect(0, 0, wCanvas.width, wCanvas.height);
+      if (s.weatherFx === false || s.weatherMode === 'off' || paused || document.hidden) { this.code = ''; return; }
+      const code = w.code || 'clear', level = w.level || 1;
+      const d = Math.min(0.05, Math.max(0, dt));
+      this.ensure();
+      wCtx.setTransform(DPR, 0, 0, DPR, 0, 0);
+      if (code === 'fog') {
+        wCtx.fillStyle = 'rgba(214,226,238,.22)'; wCtx.fillRect(0, 0, W, H);
+        const g = wCtx.createLinearGradient(0, 0, 0, H);
+        g.addColorStop(0, 'rgba(235,241,248,.18)'); g.addColorStop(.5, 'rgba(235,241,248,.32)'); g.addColorStop(1, 'rgba(235,241,248,.10)');
+        wCtx.fillStyle = g; wCtx.fillRect(0, 0, W, H);
+      } else if (code === 'heat') {
+        wCtx.fillStyle = 'rgba(255,196,116,.10)'; wCtx.fillRect(0, 0, W, H);
+      } else if (code === 'overcast') {
+        wCtx.fillStyle = 'rgba(120,142,168,.06)'; wCtx.fillRect(0, 0, W, H);
+      }
+      const rain = code === 'rain' || code === 'storm';
+      if (rain) {
+        const heavy = level === 2 || code === 'storm';
+        const wind = code === 'storm' ? -0.42 : -0.22;
+        wCtx.strokeStyle = heavy ? 'rgba(72,116,168,.46)' : 'rgba(84,132,184,.34)';
+        wCtx.lineWidth = heavy ? 1.35 : 1;
+        wCtx.beginPath();
+        for (const p of this.drops) {
+          p.x += wind * p.v * d; p.y += p.v * d;
+          if (p.y > H + 16 || p.x < -16) { p.x = Math.random() * (W + 60); p.y = -16; }
+          const L = p.len * (heavy ? 1.35 : 1);
+          wCtx.moveTo(p.x, p.y); wCtx.lineTo(p.x + wind * L, p.y + L);
+        }
+        wCtx.stroke();
+      }
+      if (code === 'wind' || code === 'storm') {
+        const strong = level === 2 || code === 'storm';
+        wCtx.strokeStyle = strong ? 'rgba(90,126,166,.28)' : 'rgba(110,144,180,.20)';
+        wCtx.lineWidth = strong ? 1.4 : 1;
+        wCtx.beginPath();
+        for (const p of this.streaks) {
+          p.x += p.v * d * (strong ? 1.4 : 1); p.y += 18 * d;
+          if (p.x > W + 60) { p.x = -60; p.y = Math.random() * H; }
+          const L = p.len * (strong ? 1.3 : 1);
+          wCtx.moveTo(p.x, p.y); wCtx.quadraticCurveTo(p.x + L * 0.5, p.y - 4, p.x + L, p.y);
+        }
+        wCtx.stroke();
+      }
+      if (code === 'storm') {
+        const now = performance.now();
+        if (now >= this.nextFlash) { this.flash = 1; this.nextFlash = now + 3500 + Math.random() * 6500; }
+        if (this.flash > 0) {
+          wCtx.fillStyle = 'rgba(235,245,255,' + (this.flash * 0.42).toFixed(3) + ')';
+          wCtx.fillRect(0, 0, W, H);
+          if (this.flash > 0.72) {
+            const x0 = W * (0.2 + Math.random() * 0.6);
+            wCtx.strokeStyle = 'rgba(255,255,255,.85)'; wCtx.lineWidth = 2;
+            wCtx.beginPath(); wCtx.moveTo(x0, 0);
+            let x = x0, y = 0;
+            for (let k = 0; k < 5; k++) { x += (Math.random() - 0.5) * 46; y += H * 0.13; wCtx.lineTo(x, y); }
+            wCtx.stroke();
+          }
+          this.flash = Math.max(0, this.flash - d * 6);
+        }
+      } else this.flash = 0;
+    },
+  };
+
   function resize() {
     const r = stage.getBoundingClientRect(); DPR = Math.min(2, window.devicePixelRatio || 1);
     W = Math.max(1, Math.round(r.width)); H = Math.max(1, Math.round(r.height));
     canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
+    if (wCanvas) { wCanvas.width = Math.round(W * DPR); wCanvas.height = Math.round(H * DPR); WeatherFX.code = ''; }
     if (!view.inited) { fitView(false, true); view.inited = true; }
   }
   function fitView(all, keep, minSpan) {
@@ -2579,6 +2724,12 @@
     h += '<div class="card"><button class="set-row" data-act="toggle-sfx"><div class="set-main"><b>运营音效 · ' + (s.sfx !== false ? '已开启' : '已关闭') + '</b><small>每日任务完成、成就达成、城市事件与评级弹窗的提示音（独立于背景音乐）</small></div><span class="switch ' + (s.sfx !== false ? 'on' : '') + '"></span></button></div>';
     h += '<div class="card"><div class="set-main" style="padding:9px 12px 4px"><b>地图底图</b><small>在右下角地图工具条顶部的「路网 / 卫星 / 标准」按钮切换（真实路网与卫星影像为在线瓦片，无网络自动回退标准图）</small></div></div>';
     h += '<div class="card"><button class="set-row" data-act="open-music"><div class="set-main"><b>背景音乐 · ' + musicStatusText() + '</b><small>5 首原生合成配乐可选 · 点击打开音乐面板</small></div><span class="arrow">›</span></button></div>';
+    const wMode = s.weatherMode || 'random', wNow = sim.weatherInfo ? sim.weatherInfo() : null;
+    const wModeTxt = wMode === 'live' ? '同步深圳实况' : wMode === 'off' ? '已关闭' : '游戏内天气（推荐）';
+    h += '<div class="sheet-sub">天气系统</div>';
+    h += '<div class="card"><button class="set-row" data-act="weather-mode"><div class="set-main"><b>天气模式 · ' + wModeTxt + '</b><small>' + (wNow ? '当前：' + esc(wNow.name) + ' ' + wNow.temp + '°C · ' + wNow.wind + '级 · 点击切换' : '点击切换模式') + '</small></div><span class="arrow">›</span></button></div>';
+    h += '<div class="card"><button class="set-row" data-act="toggle-weather-fx"><div class="set-main"><b>天气画面效果 · ' + (s.weatherFx !== false ? '已开启' : '已关闭') + '</b><small>雨线、闪电、大风流线、雾层与高温叠色 · 独立粒子层，不影响线路可读性</small></div><span class="switch ' + (s.weatherFx !== false ? 'on' : '') + '"></span></button></div>';
+    h += '<div class="card"><button class="set-row" data-act="toggle-weather-sfx"><div class="set-main"><b>天气环境音 · ' + (s.weatherSfx !== false ? '已开启' : '已关闭') + '</b><small>雨声、风声与雷声实时合成 · 独立于背景音乐与运营音效</small></div><span class="switch ' + (s.weatherSfx !== false ? 'on' : '') + '"></span></button></div>';
     h += '<div class="sheet-sub">数据与存档</div>';
     h += '<div class="card"><button class="set-row" data-act="open-save"><div class="set-main"><b>存档与备份</b><small>恢复 · 导出 · 导入</small></div><span class="arrow">›</span></button></div>';
     h += '<div class="card"><button class="set-row" data-act="restart"><div class="set-main"><b>重新开始</b><small>清空并重新开始</small></div><span class="arrow">›</span></button></div>';
@@ -2842,6 +2993,17 @@
       case 'toggle-wait': sim.settings.waitBadge = sim.settings.waitBadge === false; sim.save(); renderSheet(); toast(sim.settings.waitBadge ? '已显示站点候车标识' : '已隐藏站点候车标识'); break;
       case 'toggle-heat': sim.settings.heatMap = sim.settings.heatMap === false; sim.save(); renderSheet(); updateHud(true); toast(sim.settings.heatMap !== false ? '已开启拥堵热力显示' : '已关闭拥堵热力显示'); break;
       case 'toggle-sfx': sim.settings.sfx = sim.settings.sfx === false; sim.save(); renderSheet(); toast(sim.settings.sfx !== false ? '运营音效已开启' : '运营音效已关闭'); if (sim.settings.sfx !== false) AudioBox.sfx('task'); break;
+      case 'weather-mode': {
+        const order = ['random', 'live', 'off'], cur = order.indexOf(sim.settings.weatherMode || 'random');
+        const next = order[(cur + 1) % order.length];
+        sim.settings.weatherMode = next; sim.save(); renderSheet(); syncWeatherChip();
+        toast(next === 'live' ? '已切换同步深圳实况天气' : next === 'off' ? '已关闭天气系统' : '已切换游戏内天气', 1800);
+        if (next === 'live') syncLiveWeather(true);
+        break;
+      }
+      case 'toggle-weather-fx': sim.settings.weatherFx = sim.settings.weatherFx === false; sim.save(); renderSheet(); toast(sim.settings.weatherFx !== false ? '天气画面效果已开启' : '天气画面效果已关闭'); break;
+      case 'toggle-weather-sfx': sim.settings.weatherSfx = sim.settings.weatherSfx === false; sim.save(); renderSheet(); if (sim.settings.weatherSfx === false) WeatherAudio.stop(); toast(sim.settings.weatherSfx !== false ? '天气环境音已开启' : '天气环境音已关闭'); break;
+      case 'open-weather': showWeather(); break;
       case 'open-achv': openSheet('achv'); break;
       case 'open-mail': openSheet('mail'); break;
       case 'open-events': openSheet('events'); break;
@@ -3036,6 +3198,75 @@
       return '<button class="ev-chip ev-' + e.kind + '" data-act="open-events"><span class="ev-ic">' + e.icon + '</span><b>' + esc(e.title) + '</b><small>' + rem + ' · 查看 ›</small></button>';
     }).join('');
   }
+  /* ---- A 批：天气浮层与实时天气 ---- */
+  let _weatherKey = '', _liveBusy = false;
+  function syncWeatherChip() {
+    const chip = $('weatherChip'); if (!chip || !sim.weatherInfo) return;
+    const w = sim.weatherInfo();
+    if (!w) { chip.hidden = true; return; }
+    const key = [w.code, w.level, w.temp, w.wind, w.alert, sim.settings.weatherMode].join('|');
+    if (key !== _weatherKey) {
+      _weatherKey = key;
+      chip.className = 'weather-chip' + (w.alert ? ' wa-' + w.alert : '') + (w.code === 'storm' || w.level === 2 ? ' severe' : '');
+      chip.innerHTML = '<span class="w-ic">' + w.icon + '</span><span class="w-txt"><b>' + esc(w.name) + '</b><small>' + w.temp + '°C · ' + w.wind + '级</small></span>' + (w.alert ? '<i class="w-alert">' + (w.alert === 'red' ? '红' : w.alert === 'orange' ? '橙' : '黄') + '</i>' : '');
+    }
+    chip.hidden = false;
+  }
+  function showWeather() {
+    const w = sim.weatherInfo && sim.weatherInfo(); if (!w) return;
+    const mode = sim.settings.weatherMode || 'random';
+    const modeTxt = mode === 'live' ? '同步深圳实况' : mode === 'off' ? '已关闭' : '游戏内天气';
+    const eff = [];
+    if (w.demandMul !== 1) eff.push('进站客流 ×' + w.demandMul.toFixed(2) + (w.code === 'rain' || w.code === 'storm' ? '（枢纽站上浮更多、居住区略降）' : ''));
+    if (w.speedMul > 1) eff.push('露天/高架区段运行时间 ×' + w.speedMul.toFixed(2));
+    if (w.faultMul > 1.1) eff.push('信号故障风险 ×' + w.faultMul.toFixed(1));
+    if (!eff.length) eff.push('当前天气对客流与行车无额外影响');
+    let h = '<div class="sheet-sub">城市天气 · ' + modeTxt + '</div>';
+    h += '<div class="card wx-detail"><div class="wx-big"><span>' + w.icon + '</span><div><b>' + esc(w.name) + '</b><small>' + w.temp + '°C · 风力 ' + w.wind + ' 级' + (w.alert ? ' · ' + (w.alert === 'red' ? '红色' : w.alert === 'orange' ? '橙色' : '黄色') + '预警' : '') + '</small></div></div>';
+    h += '<p class="wx-desc">' + esc(w.desc) + '</p>';
+    if (w.source === 'live') h += '<div class="meta">数据来源：深圳实时天气（每日同步一次，网络异常时自动回退游戏内天气）</div>';
+    else if (mode === 'live') h += '<div class="meta">实时天气暂未同步，当前为游戏内天气</div>';
+    h += '<div class="wx-sec"><b>运营影响</b><ul>' + eff.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul></div>';
+    h += '<div class="wx-sec"><b>调度建议</b><p>' + esc(w.advice) + '</p></div>';
+    h += '<div class="meta">本阶段持续约 ' + Math.max(1, Math.round(w.remain / 60)) + ' 分钟（游戏时间）· 露天/高架区段共 ' + (D.ELEVATED_SEGS ? D.ELEVATED_SEGS.length : 0) + ' 段受天气限速影响</div>';
+    h += '</div>';
+    h += '<button class="btn block ghost" data-act="weather-to-settings" style="margin-top:8px">天气设置</button>';
+    $('modalCard').innerHTML = h; $('modal').hidden = false;
+  }
+  function wmoToWeather(code, windKmh) {
+    const c = Number(code) || 0, kmh = Number(windKmh) || 0;
+    if (c >= 95) return { code: 'storm', level: 1 };
+    if (c >= 61 && c <= 65) return { code: 'rain', level: c >= 65 ? 2 : 1 };
+    if (c >= 80 && c <= 82) return { code: 'rain', level: c === 82 ? 2 : 1 };
+    if (c >= 51 && c <= 57) return { code: 'rain', level: 1 };
+    if (c >= 71 && c <= 77) return { code: 'overcast', level: 1 };
+    if (kmh >= 88) return { code: 'wind', level: 2 };
+    if (kmh >= 38) return { code: 'wind', level: 1 };
+    if (c === 45 || c === 48) return { code: 'fog', level: 1 };
+    if (c === 3) return { code: 'overcast', level: 1 };
+    if (c === 2) return { code: 'cloudy', level: 1 };
+    return { code: 'clear', level: 1 };
+  }
+  function syncLiveWeather(force) {
+    const s = sim.settings || {};
+    if (s.weatherMode !== 'live' || _liveBusy || typeof fetch !== 'function') return;
+    const w = sim.weather;
+    if (!force && w && w.source === 'live' && w.liveDay === sim.day) return;
+    _liveBusy = true;
+    const url = 'https://api.open-meteo.com/v1/forecast?latitude=22.5431&longitude=114.0579&current=temperature_2m,weather_code,wind_speed_10m&timezone=Asia%2FShanghai';
+    const timer = setTimeout(() => { _liveBusy = false; }, 7000);
+    fetch(url).then(r => r.ok ? r.json() : Promise.reject(new Error('http'))).then(j => {
+      clearTimeout(timer); _liveBusy = false;
+      const cur = j && j.current; if (!cur) return;
+      const m = wmoToWeather(cur.weather_code, cur.wind_speed_10m);
+      sim.setLiveWeather({ code: m.code, level: m.level, temp: Math.round(cur.temperature_2m), wind: clamp(Math.round((Number(cur.wind_speed_10m) || 0) / 9), 1, 12) });
+      sim.save(); syncWeatherChip(); updateHud(true);
+    }).catch(() => {
+      clearTimeout(timer); _liveBusy = false;
+      if (force) toast('实时天气暂不可用，已使用游戏内天气', 2200);
+    });
+  }
+
   function syncNewsBtn() {
     const btn = $('newsBtn'); if (!btn) return;
     const n = (sim.mail && sim.mail.feed) ? sim.mail.feed.length : 0; const un = sim.mail ? (sim.mail.unread || 0) : 0;
@@ -3131,6 +3362,12 @@
     if (an && an.length) notify('🏆 成就达成：' + an.map(n => n.name).join('、'), 2800, 'achv');
     const enn = sim.consumeEventNotices ? sim.consumeEventNotices() : null;
     if (enn && enn.length) for (const e0 of enn) notify(e0.text, 3400, e0.type === 'start' ? 'event' : (e0.success ? 'eventDone' : 'eventFail'));
+    const wnn = sim.consumeWeatherNotices ? sim.consumeWeatherNotices() : null;
+    if (wnn && wnn.length) {
+      const severe = wnn.some(n => n.alert || n.code === 'storm' || n.level === 2);
+      if (severe) notify(wnn[wnn.length - 1].text, 3200, 'event');
+      syncLiveWeather(false);
+    }
     const mn = sim.consumeMailNotices ? sim.consumeMailNotices() : null;
     if (mn && mn.length) { if (mn.some(m => m.kind === 'complaint' || m.kind === 'event' || m.kind === 'news')) AudioBox.sfx('mail'); }
     const tkn = sim.consumeTicketNotices ? sim.consumeTicketNotices() : null;
@@ -3139,7 +3376,10 @@
     }
     refreshSheetLive(now);
     updateHud();
+    syncWeatherChip();
     draw();
+    WeatherFX.draw(dt, pausedByUI);
+    WeatherAudio.update();
     requestAnimationFrame(loop);
   }
 
@@ -3180,8 +3420,11 @@
   { const evb = $('eventBar'); if (evb) evb.addEventListener('click', e => { if (e.target.closest('[data-act="open-events"]')) openSheet('events'); }); }
   { const nb = $('newsBtn'); if (nb) nb.addEventListener('click', () => { if (ui.sheet === 'mail') closeSheet(); else openSheet('mail'); }); }
   { const hb = $('heatBtn'); if (hb) hb.addEventListener('click', () => { sim.settings.heatMap = sim.settings.heatMap === false; sim.save(); updateHud(true); toast(sim.settings.heatMap !== false ? '已开启拥堵热力显示' : '已关闭拥堵热力显示', 1400); }); }
+  { const wc = $('weatherChip'); if (wc) wc.addEventListener('click', () => showWeather()); }
+  setInterval(() => { if (!document.hidden) syncLiveWeather(false); }, 60000);
   $('modalCard').addEventListener('click', e => {
     const el = e.target.closest('[data-act="close-report"]'); if (el) { $('modal').hidden = true; }
+    const ws = e.target.closest('[data-act="weather-to-settings"]'); if (ws) { $('modal').hidden = true; openSheet('settings'); }
   });
   $('modal').addEventListener('click', e => { if (e.target === $('modal')) $('modal').hidden = true; });
   $('boardCard').addEventListener('click', e => { if (e.target.closest('[data-act="close-board"]')) $('boardModal').hidden = true; });
@@ -3212,6 +3455,7 @@
         try { if (AudioBox.ctx && AudioBox.ctx.state === 'suspended') AudioBox.ctx.resume(); } catch (e) {}
         syncAudio();
       }
+      WeatherAudio.update();
     }
   });
   setInterval(function () { if (!uiPauses()) saveNow(); }, 3000);
@@ -3239,6 +3483,8 @@
   resize();
   updateHud(true);
   syncAudio();
+  syncWeatherChip();
+  syncLiveWeather(false);
   requestAnimationFrame(loop);
   // 申请持久化存储（Android Chrome / 支持的浏览器可降低被系统清理概率）
   try { if (navigator.storage && navigator.storage.persist) { navigator.storage.persist().catch(function () {}); } } catch (e) {}

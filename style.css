@@ -86,9 +86,38 @@ h1, h2, h3, h4, p { margin: 0; }
   position: absolute; left: 50%; top: 10px; transform: translateX(-50%); z-index: 5;
   background: rgba(255,255,255,.94); border: 1px solid #d9e5f4; color: #2f4a6b;
   padding: 6px 12px; border-radius: 999px; font-size: 11px; font-weight: 600;
-  box-shadow: var(--shadow-sm); white-space: nowrap; max-width: 92%; overflow: hidden; text-overflow: ellipsis;
+  box-shadow: var(--shadow-sm); white-space: nowrap; max-width: calc(100% - 148px); overflow: hidden; text-overflow: ellipsis;
   cursor: pointer;
 }
+/* A 批：天气粒子层与浮层 */
+.weather-canvas { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 4; pointer-events: none; display: block; }
+.weather-chip {
+  position: absolute; right: 10px; top: 10px; z-index: 9; display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 9px 5px 7px; border-radius: 999px; background: rgba(255,255,255,.96);
+  border: 1px solid #d6e4f5; box-shadow: 0 3px 10px rgba(25,55,100,.14);
+  color: #2b4a6b; font-size: 11px; font-weight: 800; line-height: 1.1;
+}
+.weather-chip .w-ic { font-size: 15px; line-height: 1; }
+.weather-chip .w-txt { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; }
+.weather-chip .w-txt b { font-size: 11px; white-space: nowrap; }
+.weather-chip .w-txt small { font-size: 9.5px; font-weight: 700; color: #7c8b9d; white-space: nowrap; }
+.weather-chip .w-alert { font-style: normal; min-width: 16px; height: 16px; padding: 0 3px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 9px; color: #fff; background: #f5a11d; }
+.weather-chip.wa-orange { border-color: #f3ad6a; background: #fff8ee; }
+.weather-chip.wa-orange .w-alert { background: #e97b17; }
+.weather-chip.wa-red { border-color: #e88d8d; background: #fff2f2; }
+.weather-chip.wa-red .w-alert { background: #dd4747; }
+.weather-chip.severe { border-color: #f0b57a; }
+.weather-chip:active { transform: scale(.97); }
+.wx-detail { padding: 12px; }
+.wx-big { display: flex; align-items: center; gap: 10px; }
+.wx-big > span { font-size: 32px; line-height: 1; }
+.wx-big b { display: block; font-size: 16px; font-weight: 800; color: var(--ink); }
+.wx-big small { display: block; font-size: 11px; color: var(--muted); margin-top: 2px; }
+.wx-desc { margin: 9px 0 6px; font-size: 12px; line-height: 1.55; color: #3e556c; }
+.wx-sec { margin-top: 9px; padding: 8px 10px; border-radius: 10px; background: #f5f9fe; border: 1px solid #e4edf8; }
+.wx-sec b { font-size: 11px; color: #2f5a8f; }
+.wx-sec ul { margin: 5px 0 0; padding-left: 16px; }
+.wx-sec li, .wx-sec p { font-size: 11.5px; line-height: 1.55; color: #4a6078; margin: 3px 0; }
 .build-strip { position: absolute; top: 44px; left: 10px; right: 10px; display: flex; flex-wrap: wrap; gap: 6px; z-index: 7; pointer-events: none; }
 .bchip { display: inline-flex; align-items: center; gap: 5px; background: rgba(255,255,255,.95); border: 1px solid rgba(243,154,30,.45); border-radius: 11px; padding: 5px 8px 7px; font-size: 10.5px; font-weight: 700; color: #4a4033; box-shadow: 0 3px 10px rgba(80,50,10,.1); position: relative; overflow: hidden; max-width: 100%; }
 .bchip .bdot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; }

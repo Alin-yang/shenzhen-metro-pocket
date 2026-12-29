@@ -12,7 +12,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icon-180.png">
   <link rel="icon" type="image/png" href="icon-192.png">
-  <link rel="stylesheet" href="style.css?v=20261229n">
+  <link rel="stylesheet" href="style.css?v=20261229o">
 </head>
 <body>
 <div id="app">
@@ -40,6 +40,8 @@
   <!-- 地图 -->
   <main class="stage" id="mapWrap">
     <canvas id="map"></canvas>
+    <canvas id="weatherCanvas" class="weather-canvas"></canvas>
+    <button class="weather-chip" id="weatherChip" hidden></button>
     <div class="build-strip" id="buildStrip" hidden></div>
     <div class="event-bar" id="eventBar" hidden></div>
     <button class="news-btn" id="newsBtn" hidden><span class="news-ic">✉</span><span id="newsLabel">乘客来信</span><i class="news-dot" id="newsCount" hidden>0</i></button>
@@ -102,9 +104,9 @@
 
   <div class="toast" id="toast"></div>
 </div>
-<script src="vendor/workbuddy-cloud-sdk.js?v=20261229n"></script>
-<script src="data.js?v=20261229n"></script>
-<script src="sim.js?v=20261229n"></script>
-<script src="app.js?v=20261229n"></script>
+<script src="vendor/workbuddy-cloud-sdk.js?v=20261229o"></script>
+<script src="data.js?v=20261229o"></script>
+<script src="sim.js?v=20261229o"></script>
+<script src="app.js?v=20261229o"></script>
 </body>
 </html>
