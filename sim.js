@@ -43,6 +43,21 @@
   const SAVE_KEY = 'pmetro.save.v1';
   const SAVE_BACKUP_KEY = 'pmetro.save.backup';
   const SAVE_CORRUPT_KEY = 'pmetro.save.corrupt';
+  const SAVE_SNAP_KEYS = ['pmetro.save.snap1', 'pmetro.save.snap2', 'pmetro.save.snap3'];
+  // 存档“进度等级”：已铺通区间数 → 天数 → 保存时间。
+  // 只以不可回退的建设/日历进度作单调保护：空新档/半截档不能覆盖更完整的进度，
+  // 而玩家主动关线、减车等正常操作（区间数与天数不变、保存时间更新）仍可正常保存。
+  function saveRank(raw) {
+    try {
+      const o = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (!o || !o.state || typeof o.state !== 'object') return [-1, -1, -1];
+      const s = o.state;
+      let built = 0;
+      if (s.segs && typeof s.segs === 'object') { for (const k in s.segs) { if (s.segs[k] && s.segs[k].built) built++; } }
+      return [built, Math.max(1, Math.round(Number(s.day) || 1)), Number(o.savedAt) || 0];
+    } catch (e) { return [-1, -1, -1]; }
+  }
+  function rankCmp(a, b) { for (let i = 0; i < a.length; i++) { if (a[i] !== b[i]) return a[i] - b[i]; } return 0; }
 
   class MinHeap {
     constructor() { this.a = []; }
@@ -54,25 +69,29 @@
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-28f';
-      this.speed = 1; this.paused = false; this._saveBroken = false;
+      this.build = '2026-12-29a';
+      this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
       this.reset(true);
-      if (raw) {
-        let ok = false;
-        try { this.loadState(raw); ok = true; this._loadInfo = 'main'; } catch (e) { console.warn('主存档读取失败，尝试备份', e); }
-        if (!ok) {
-          const bk = this._readStore(SAVE_BACKUP_KEY);
-          if (bk) { try { this.loadState(bk); ok = true; this._loadInfo = 'backup'; } catch (e2) { console.warn('备份存档读取失败', e2); } }
-        }
-        if (!ok) {
-          this._loadInfo = 'corrupt';
-          // 两份都读不出：保留损坏现场，先以新档启动，不覆盖备份（后续可由 IndexedDB 镜像恢复）
-          try { const ls = this._store(); if (ls) ls.setItem(SAVE_CORRUPT_KEY, String(raw).slice(0, 200000)); } catch (e3) {}
-          this.reset(true); // 读档可能已改到一半：回到干净新档（不写盘、不覆盖原主档）
-        }
-      } else this._saveStore();
+      const candidates = [];
+      if (raw) candidates.push(['main', raw]);
+      const bk = opts.loadSave === false ? null : this._readStore(SAVE_BACKUP_KEY);
+      if (bk) candidates.push(['backup', bk]);
+      if (opts.loadSave !== false) for (const k of SAVE_SNAP_KEYS) { const sv = this._readStore(k); if (sv) candidates.push([k, sv]); }
+      candidates.sort((a, b) => rankCmp(saveRank(b[1]), saveRank(a[1])));
+      let ok = false;
+      for (const [tag, txt] of candidates) {
+        try { this.loadState(txt); ok = true; this._loadInfo = tag; break; } catch (e) { console.warn('存档读取失败，尝试下一份', tag, e); }
+      }
+      if (candidates.length && !ok) {
+        this._loadInfo = 'corrupt';
+        // 全部读不出：保留损坏现场，先以新档启动，不覆盖既有备份/快照
+        try { const ls = this._store(); if (ls) ls.setItem(SAVE_CORRUPT_KEY, String(raw).slice(0, 200000)); } catch (e3) {}
+        this.reset(true);
+      }
+      // 启动时不主动写盘：避免空新档或落后档覆盖已有的更好快照（IDB 恢复由上层在启动核对后写入）
+      if (!opts.skipInitialSave && (!ok || this._loadInfo !== 'main')) this._saveStore();
     }
 
     /* ---------------- 初始状态 ---------------- */
@@ -104,7 +123,7 @@
       this._rebuildCaches();
       this.recomputeNetwork();
       this.sat = 100;
-      if (!skipSave) this._saveStore();
+      if (!skipSave) { this._allowDowngrade = true; this._saveStore(); this._allowDowngrade = false; }
     }
 
     _blankToday() {
@@ -1274,16 +1293,27 @@
       let json = null;
       try { json = this.serialize(); } catch (e) { json = null; }
       let ok = false;
+      const curRank = json ? saveRank(json) : [-1, -1, -1, -1, -1];
       if (ls && json) {
         try {
           const prev = ls.getItem(SAVE_KEY);
-          if (prev && prev !== json) {
-            let good = false;
-            try { const o = JSON.parse(prev); good = !!(o && o.state && o.state.stations && o.state.segs); } catch (e) {}
-            if (good) { try { ls.setItem(SAVE_BACKUP_KEY, prev); } catch (e) {} }
-            else { try { ls.setItem(SAVE_CORRUPT_KEY, String(prev).slice(0, 200000)); } catch (e) {} }
+          if (!this._allowDowngrade && prev && prev !== json) {
+            const pr = saveRank(prev);
+            if (pr[0] >= 0) {
+              // 仅当上一份主档不比当前备份更差时才轮换备份，防止空档把好备份顶掉
+              const oldBk = ls.getItem(SAVE_BACKUP_KEY);
+              if (!oldBk || rankCmp(pr, saveRank(oldBk)) >= 0) { try { ls.setItem(SAVE_BACKUP_KEY, prev); } catch (e) {} }
+            } else { try { ls.setItem(SAVE_CORRUPT_KEY, String(prev).slice(0, 200000)); } catch (e) {} }
           }
-          ls.setItem(SAVE_KEY, json);
+          // 三份滚动快照：只替换进度更低的槽位，至少保留最近 3 个更高/不同的进度档，空档永不覆盖
+          if (!this._allowDowngrade) {
+          const snaps = SAVE_SNAP_KEYS.map(k => ({ k, raw: ls.getItem(k) }));
+          const worst = snaps.filter(x => !x.raw || rankCmp(saveRank(x.raw), curRank) < 0)
+            .sort((a, b) => rankCmp(saveRank(a.raw), saveRank(b.raw)))[0];
+          if (worst) { try { ls.setItem(worst.k, json); } catch (e) {} }
+          }
+          // 主档同样受单调保护：当前进度明显低于主档且主档有效时，不回退主档
+          if (this._allowDowngrade || !prev || rankCmp(saveRank(prev), curRank) <= 0) ls.setItem(SAVE_KEY, json);
           ok = true; this._saveBroken = false;
         } catch (e) {
           this._saveBroken = true;
@@ -1293,13 +1323,20 @@
         this._saveBroken = true;
         if (typeof this.onSaveError === 'function') { try { this.onSaveError(new Error('no-localstorage')); } catch (e2) {} }
       }
-      // 无论 localStorage 是否可用，都把最新档交给上层镜像（IndexedDB），无痕/被禁时仍可恢复
-      if (json && typeof this.onSave === 'function') { try { this.onSave(json); } catch (e) {} }
+      // 无论 localStorage 是否可用，都把最新档交给上层镜像（IndexedDB），无痕/被禁时仍可恢复；
+      // 快照回调只会升级更完整的进度，空档不会覆盖镜像
+      if (json) {
+        if (typeof this.onSave === 'function') { try { this.onSave(json); } catch (e) {} }
+        if (typeof this.onSaveSnapshot === 'function') { try { this.onSaveSnapshot(json); } catch (e) {} }
+      }
       return ok;
     }
     save() { return this._saveStore(); }
   }
 
+  MetroSim.saveRank = saveRank;
+  MetroSim.rankCmp = rankCmp;
+  MetroSim.SAVE_KEYS = { main: SAVE_KEY, backup: SAVE_BACKUP_KEY, corrupt: SAVE_CORRUPT_KEY, snaps: SAVE_SNAP_KEYS };
   root.MetroSim = MetroSim;
   if (typeof module !== 'undefined' && module.exports) module.exports = MetroSim;
 })(typeof window !== 'undefined' ? window : globalThis);

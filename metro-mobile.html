@@ -549,6 +549,21 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   const SAVE_KEY = 'pmetro.save.v1';
   const SAVE_BACKUP_KEY = 'pmetro.save.backup';
   const SAVE_CORRUPT_KEY = 'pmetro.save.corrupt';
+  const SAVE_SNAP_KEYS = ['pmetro.save.snap1', 'pmetro.save.snap2', 'pmetro.save.snap3'];
+  // 存档“进度等级”：已铺通区间数 → 天数 → 保存时间。
+  // 只以不可回退的建设/日历进度作单调保护：空新档/半截档不能覆盖更完整的进度，
+  // 而玩家主动关线、减车等正常操作（区间数与天数不变、保存时间更新）仍可正常保存。
+  function saveRank(raw) {
+    try {
+      const o = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (!o || !o.state || typeof o.state !== 'object') return [-1, -1, -1];
+      const s = o.state;
+      let built = 0;
+      if (s.segs && typeof s.segs === 'object') { for (const k in s.segs) { if (s.segs[k] && s.segs[k].built) built++; } }
+      return [built, Math.max(1, Math.round(Number(s.day) || 1)), Number(o.savedAt) || 0];
+    } catch (e) { return [-1, -1, -1]; }
+  }
+  function rankCmp(a, b) { for (let i = 0; i < a.length; i++) { if (a[i] !== b[i]) return a[i] - b[i]; } return 0; }
 
   class MinHeap {
     constructor() { this.a = []; }
@@ -560,25 +575,29 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-28f';
-      this.speed = 1; this.paused = false; this._saveBroken = false;
+      this.build = '2026-12-29a';
+      this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
       this.reset(true);
-      if (raw) {
-        let ok = false;
-        try { this.loadState(raw); ok = true; this._loadInfo = 'main'; } catch (e) { console.warn('主存档读取失败，尝试备份', e); }
-        if (!ok) {
-          const bk = this._readStore(SAVE_BACKUP_KEY);
-          if (bk) { try { this.loadState(bk); ok = true; this._loadInfo = 'backup'; } catch (e2) { console.warn('备份存档读取失败', e2); } }
-        }
-        if (!ok) {
-          this._loadInfo = 'corrupt';
-          // 两份都读不出：保留损坏现场，先以新档启动，不覆盖备份（后续可由 IndexedDB 镜像恢复）
-          try { const ls = this._store(); if (ls) ls.setItem(SAVE_CORRUPT_KEY, String(raw).slice(0, 200000)); } catch (e3) {}
-          this.reset(true); // 读档可能已改到一半：回到干净新档（不写盘、不覆盖原主档）
-        }
-      } else this._saveStore();
+      const candidates = [];
+      if (raw) candidates.push(['main', raw]);
+      const bk = opts.loadSave === false ? null : this._readStore(SAVE_BACKUP_KEY);
+      if (bk) candidates.push(['backup', bk]);
+      if (opts.loadSave !== false) for (const k of SAVE_SNAP_KEYS) { const sv = this._readStore(k); if (sv) candidates.push([k, sv]); }
+      candidates.sort((a, b) => rankCmp(saveRank(b[1]), saveRank(a[1])));
+      let ok = false;
+      for (const [tag, txt] of candidates) {
+        try { this.loadState(txt); ok = true; this._loadInfo = tag; break; } catch (e) { console.warn('存档读取失败，尝试下一份', tag, e); }
+      }
+      if (candidates.length && !ok) {
+        this._loadInfo = 'corrupt';
+        // 全部读不出：保留损坏现场，先以新档启动，不覆盖既有备份/快照
+        try { const ls = this._store(); if (ls) ls.setItem(SAVE_CORRUPT_KEY, String(raw).slice(0, 200000)); } catch (e3) {}
+        this.reset(true);
+      }
+      // 启动时不主动写盘：避免空新档或落后档覆盖已有的更好快照（IDB 恢复由上层在启动核对后写入）
+      if (!opts.skipInitialSave && (!ok || this._loadInfo !== 'main')) this._saveStore();
     }
 
     /* ---------------- 初始状态 ---------------- */
@@ -610,7 +629,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       this._rebuildCaches();
       this.recomputeNetwork();
       this.sat = 100;
-      if (!skipSave) this._saveStore();
+      if (!skipSave) { this._allowDowngrade = true; this._saveStore(); this._allowDowngrade = false; }
     }
 
     _blankToday() {
@@ -1780,16 +1799,27 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       let json = null;
       try { json = this.serialize(); } catch (e) { json = null; }
       let ok = false;
+      const curRank = json ? saveRank(json) : [-1, -1, -1, -1, -1];
       if (ls && json) {
         try {
           const prev = ls.getItem(SAVE_KEY);
-          if (prev && prev !== json) {
-            let good = false;
-            try { const o = JSON.parse(prev); good = !!(o && o.state && o.state.stations && o.state.segs); } catch (e) {}
-            if (good) { try { ls.setItem(SAVE_BACKUP_KEY, prev); } catch (e) {} }
-            else { try { ls.setItem(SAVE_CORRUPT_KEY, String(prev).slice(0, 200000)); } catch (e) {} }
+          if (!this._allowDowngrade && prev && prev !== json) {
+            const pr = saveRank(prev);
+            if (pr[0] >= 0) {
+              // 仅当上一份主档不比当前备份更差时才轮换备份，防止空档把好备份顶掉
+              const oldBk = ls.getItem(SAVE_BACKUP_KEY);
+              if (!oldBk || rankCmp(pr, saveRank(oldBk)) >= 0) { try { ls.setItem(SAVE_BACKUP_KEY, prev); } catch (e) {} }
+            } else { try { ls.setItem(SAVE_CORRUPT_KEY, String(prev).slice(0, 200000)); } catch (e) {} }
           }
-          ls.setItem(SAVE_KEY, json);
+          // 三份滚动快照：只替换进度更低的槽位，至少保留最近 3 个更高/不同的进度档，空档永不覆盖
+          if (!this._allowDowngrade) {
+          const snaps = SAVE_SNAP_KEYS.map(k => ({ k, raw: ls.getItem(k) }));
+          const worst = snaps.filter(x => !x.raw || rankCmp(saveRank(x.raw), curRank) < 0)
+            .sort((a, b) => rankCmp(saveRank(a.raw), saveRank(b.raw)))[0];
+          if (worst) { try { ls.setItem(worst.k, json); } catch (e) {} }
+          }
+          // 主档同样受单调保护：当前进度明显低于主档且主档有效时，不回退主档
+          if (this._allowDowngrade || !prev || rankCmp(saveRank(prev), curRank) <= 0) ls.setItem(SAVE_KEY, json);
           ok = true; this._saveBroken = false;
         } catch (e) {
           this._saveBroken = true;
@@ -1799,13 +1829,20 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
         this._saveBroken = true;
         if (typeof this.onSaveError === 'function') { try { this.onSaveError(new Error('no-localstorage')); } catch (e2) {} }
       }
-      // 无论 localStorage 是否可用，都把最新档交给上层镜像（IndexedDB），无痕/被禁时仍可恢复
-      if (json && typeof this.onSave === 'function') { try { this.onSave(json); } catch (e) {} }
+      // 无论 localStorage 是否可用，都把最新档交给上层镜像（IndexedDB），无痕/被禁时仍可恢复；
+      // 快照回调只会升级更完整的进度，空档不会覆盖镜像
+      if (json) {
+        if (typeof this.onSave === 'function') { try { this.onSave(json); } catch (e) {} }
+        if (typeof this.onSaveSnapshot === 'function') { try { this.onSaveSnapshot(json); } catch (e) {} }
+      }
       return ok;
     }
     save() { return this._saveStore(); }
   }
 
+  MetroSim.saveRank = saveRank;
+  MetroSim.rankCmp = rankCmp;
+  MetroSim.SAVE_KEYS = { main: SAVE_KEY, backup: SAVE_BACKUP_KEY, corrupt: SAVE_CORRUPT_KEY, snaps: SAVE_SNAP_KEYS };
   root.MetroSim = MetroSim;
   if (typeof module !== 'undefined' && module.exports) module.exports = MetroSim;
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -1818,17 +1855,20 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   const D = window.MetroData, P = D.PARAMS;
   const $ = id => document.getElementById(id);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  let sim = new MetroSim();
+  // 启动阶段不写盘：先核对全部存档来源，防止新空档覆盖旧进度（见 recoverFromIDB）
+  let sim = new MetroSim({ skipInitialSave: true });
   window.__metro = { get sim() { return sim; }, get view() { return view; }, get audio() { return AudioBox; } };
 
-  const AUTO = 'pmetro.save.v1', BACKUP = 'pmetro.save.backup';
+  const AUTO = MetroSim.SAVE_KEYS.main, BACKUP = MetroSim.SAVE_KEYS.backup, SNAPS = MetroSim.SAVE_KEYS.snaps;
+  const IDB_BOOT_KEYS = ['autosave', 'snapshot_best'];
+  const IDB_KEYS = ['autosave', 'snapshot_best', 'snap1', 'snap2', 'snap3'];
   const LS = {
     get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
     set(k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } },
     del(k) { try { localStorage.removeItem(k); } catch (e) {} },
   };
 
-  /* ---- 无感知自动存档：localStorage 同步主档（含备份轮换）+ IndexedDB 异步镜像/恢复 ---- */
+  /* ---- 无感知自动存档：主档 + 备份 + 3 份进度单调快照 + IndexedDB 镜像/最佳快照 ---- */
   const SaveDB = (function () {
     const DB_NAME = 'pmetro_store', STORE = 'kv';
     let dbp = null;
@@ -1862,40 +1902,97 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
         });
       }).catch(function () { return null; });
     }
-    return { put: put, get: get };
+    function del(key) {
+      return open().then(function (db) {
+        return new Promise(function (res, rej) {
+          try { const tx = db.transaction(STORE, 'readwrite'); tx.objectStore(STORE).delete(key); tx.oncomplete = function () { res(true); }; tx.onerror = function () { rej(tx.error); }; } catch (e) { rej(e); }
+        });
+      }).catch(function () { return false; });
+    }
+    return { put: put, get: get, del: del };
   })();
-  let _idbTimer = null, _idbPending = null, _warnedStorage = false;
+  let _booting = true, _idbTimer = null, _idbPending = null, _snapPending = null, _warnedStorage = false;
+  function saveBestSnapshot(json) {
+    if (MetroSim.saveRank(json)[0] < 0) return;
+    SaveDB.get('snapshot_best').then(function (old) {
+      if (old && MetroSim.rankCmp(MetroSim.saveRank(old), MetroSim.saveRank(json)) >= 0) return;
+      return SaveDB.put('snapshot_best', json);
+    });
+  }
+  function flushMirror() {
+    _idbTimer = null;
+    const j = _idbPending; _idbPending = null;
+    if (j) SaveDB.put('autosave', j);
+    const s = _snapPending; _snapPending = null;
+    if (s) saveBestSnapshot(s);
+  }
   sim.onSave = function (json) {
     _idbPending = json;
-    if (_idbTimer) return;
-    _idbTimer = setTimeout(function () {
-      _idbTimer = null; const j = _idbPending; _idbPending = null;
-      if (j) SaveDB.put('autosave', j);
-    }, 300);
+    if (_booting || _idbTimer) return;
+    _idbTimer = setTimeout(flushMirror, 250);
+  };
+  sim.onSaveSnapshot = function (json) {
+    _snapPending = json;
+    if (_booting) return;
+    saveBestSnapshot(json);
   };
   sim.onSaveError = function () {
     if (_warnedStorage) return; _warnedStorage = true;
     setTimeout(function () { try { toast('当前浏览器无法写入本地存储（无痕模式或存储受限），进度可能无法保留，建议退出无痕模式', 3600); } catch (e) {} }, 0);
   };
-  // 启动时核对 IndexedDB 镜像：localStorage 丢失/落后（如 iOS 存储清理、清理缓存、无痕模式切换）时自动接上最新进度
-  function recoverFromIDB() {
-    if (!('indexedDB' in window)) return;
-    SaveDB.get('autosave').then(function (raw) {
-      if (!raw || typeof raw !== 'string') return;
-      let dbAt = 0; try { const o = JSON.parse(raw); dbAt = (o && typeof o.savedAt === 'number') ? o.savedAt : 0; } catch (e) { return; }
-      if (!dbAt) return;
-      let curAt = 0; const curRaw = LS.get(AUTO);
-      if (curRaw) { try { curAt = JSON.parse(curRaw).savedAt || 0; } catch (e) { curAt = 0; } }
-      const hadLocal = (sim._loadInfo === 'main' || sim._loadInfo === 'backup');
-      const knownAt = Math.max(curAt, sim._savedAt || 0);
-      // 启动时本地无有效存档（首次/被清理/损坏）→ 镜像有档即恢复；本地有效时仅当镜像明显更新才采用
-      if (hadLocal && dbAt <= knownAt + 1500) return;
-      if (!hadLocal && !dbAt) return;
+  // 汇总所有存档来源，按「已铺通区间 → 天数 → 交路 → 列车 → 保存时间」排序，取进度最完整且可正常读取的一份
+  function localCandidates() {
+    const out = [];
+    const push = (tag, raw) => { if (typeof raw === 'string' && raw) out.push({ tag: tag, raw: raw, rank: MetroSim.saveRank(raw) }); };
+    push('自动存档', LS.get(AUTO)); push('自动备份', LS.get(BACKUP));
+    SNAPS.forEach((k, i) => push('进度快照 ' + (i + 1), LS.get(k)));
+    return out;
+  }
+  function readIDB(keys) {
+    if (!('indexedDB' in window)) return Promise.resolve([]);
+    return Promise.all(keys.map(k => SaveDB.get(k).then(raw => ({
+      tag: k === 'autosave' ? '本地数据库镜像' : ('本地数据库·' + k),
+      raw: raw, rank: typeof raw === 'string' ? MetroSim.saveRank(raw) : [-1, -1, -1],
+    }))));
+  }
+  function applyBestCandidate(list, quiet) {
+    const curRank = MetroSim.saveRank(sim.serialize());
+    const sorted = list.filter(x => x.rank[0] >= 0 && MetroSim.rankCmp(x.rank, curRank) > 0)
+      .sort((a, b) => MetroSim.rankCmp(b.rank, a.rank));
+    for (const cand of sorted) {
       try {
-        sim.loadState(raw); sim.save(); updateHud(true); fitView(false, true);
-        if (ui.sheet) renderSheet();
-        toast('已从本地备份恢复进度 · 第 ' + sim.day + ' 天', 2400);
-      } catch (e) { /* 镜像也损坏：忽略 */ }
+        sim.loadState(cand.raw); sim.save();
+        updateHud(true); fitView(false, true); if (ui.sheet) renderSheet();
+        if (!quiet) toast('已从' + cand.tag + '恢复进度 · 第 ' + sim.day + ' 天', 2600);
+        return true;
+      } catch (e) { sim.reset(true); } // 该候选损坏：回到干净态再试下一份
+    }
+    return false;
+  }
+  // 启动核对：主档有效时立即放行常规自动保存，再异步比对 IndexedDB；主档缺失/损坏时先等待镜像恢复，
+  // 避免新空档在恢复前把旧镜像覆盖掉（rank 单调保护额外兜底）。
+  function recoverFromIDB() {
+    const local = localCandidates();
+    const fastBoot = sim._loadInfo === 'main' && local.length > 0;
+    if (fastBoot) _booting = false;
+    const finish = function () {
+      _booting = false;
+      if (!localCandidates().length) sim.save();
+      flushMirror();
+    };
+    const timer = setTimeout(finish, 1500);
+    readIDB(IDB_BOOT_KEYS).then(function (idb) {
+      clearTimeout(timer);
+      try { applyBestCandidate(local.concat(idb.filter(x => typeof x.raw === 'string')), false); } catch (e) {}
+      finish();
+    }).catch(function () { clearTimeout(timer); finish(); });
+  }
+  function scanAndRecover() {
+    readIDB(IDB_KEYS).then(function (idb) {
+      const all = localCandidates().concat(idb.filter(x => typeof x.raw === 'string'));
+      const ok = applyBestCandidate(all, false);
+      if (!ok) toast('已检查全部存档：当前即为最完整进度（第 ' + sim.day + ' 天）', 2000);
+      renderSheet();
     });
   }
 
@@ -3475,9 +3572,13 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     return h;
   }
   function renderSave() {
-    let h = '<div class="sheet-sub">进度全自动保存、无需手动操作：每次操作、每 3 秒、切到后台或关闭页面时写入本机（主档 + 备份 + 本地数据库镜像），刷新或版本更新后自动接上。下方手动槽位与导出仅作额外备份。</div>';
+    let h = '<div class="sheet-sub">进度全自动保存、无需手动操作：每次操作、每 3 秒、切到后台或关闭页面时写入本机（主档 + 备份 + 3 份进度快照 + 本地数据库镜像），刷新或版本更新后自动取最完整的一份接上。若曾清理浏览器数据，建议顺手「下载 JSON」留存一份跨设备备份。</div>';
+    h += '<div class="card"><div class="slot-row"><div class="s-main"><b>当前存档状态</b><small>' +
+      (sim._saveBroken ? '本地存储写入受限（无痕或空间不足），仅保存在本地数据库镜像' : '自动保存正常') +
+      ' · 当前第 ' + sim.day + ' 天 · ' + sim.dateString(sim.day) + ' · ' + Object.keys(sim.segs).filter(k => sim.segs[k].built).length + ' 区间已铺通</small></div><div class="s-btns"><button class="btn soft small" data-act="save-scan">自检恢复</button></div></div></div>';
     h += slotRow('自动存档', AUTO, false);
     h += slotRow('上一次自动备份', BACKUP, false);
+    SNAPS.forEach((k, i) => { h += slotRow('进度快照 ' + (i + 1), k, false); });
     for (let i = 1; i <= 3; i++) h += slotRow('手动槽位 ' + i, 'pmetro.slot' + i, true);
     h += '<div class="sec">导出</div><div class="card"><div class="meta">导出为 JSON 文件，或复制文本保存</div><div class="btn-row"><button class="btn small" data-act="export-file">下载 JSON</button><button class="btn soft small" data-act="export-copy">复制文本</button></div></div>';
     h += '<div class="sec">导入</div><div class="card"><div class="meta">粘贴存档文本，或选择之前导出的 JSON 文件；导入前会先备份当前进度</div>' +
@@ -3646,10 +3747,19 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       case 'open-save': openSheet('save'); break;
       case 'open-settings': openSheet('settings'); break;
       case 'restart': {
-        if (!window.confirm('确认重新开始运营？当前进度会先备份到「上一次自动备份」。')) break;
-        LS.set(BACKUP, sim.serialize());
-        sim.reset(); sim.save(); closeSheet(); ui.stationQuery = ''; toast('已重新开始'); updateHud(); fitView(false, true); break;
+        if (!window.confirm('确认重新开始运营？当前进度会备份到「手动槽位 3」，自动备份与快照将清空。')) break;
+        const prev = sim.serialize();
+        LS.set('pmetro.slot3', prev); LS.del(BACKUP);
+        SNAPS.forEach(k => LS.del(k));
+        IDB_KEYS.forEach(k => SaveDB.del(k));
+        sim.reset(); sim.save(); closeSheet(); ui.stationQuery = ''; toast('已重新开始'); updateHud(); fitView(false, true);
+        // 删除完成后再写一次空档镜像，避免异步删除与镜像写入乱序复活旧进度
+        Promise.all(IDB_KEYS.map(k => SaveDB.del(k))).then(function () {
+          _idbPending = sim.serialize(); _snapPending = _idbPending; flushMirror();
+        });
+        break;
       }
+      case 'save-scan': scanAndRecover(); break;
       case 'save-store': { const slot = el.dataset.slot; LS.set(slot, sim.serialize()); toast('已存入 ' + (slot.replace('pmetro.slot', '手动槽位 '))); renderSheet(); break; }
       case 'save-load': {
         const slot = el.dataset.slot; const raw = LS.get(slot); if (!raw) { toast('该槽位为空'); break; }
