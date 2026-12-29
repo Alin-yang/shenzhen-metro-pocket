@@ -41,15 +41,52 @@
   }
 
   /* ---- 多城市：通关解锁、按城独立存档、城市图鉴 ---- */
+  let unlockNoticePending = false;
+  let _cityChipKey = '';
   function cityBadge(id) { return globalProgress.badges[id] || (globalProgress.badges[id] = { cleared: false }); }
+  // 解锁判定：完成当前城市全部铺轨主线任务（T1–T9 / C1–C9），且仍有未解锁的已上线城市
+  function cityUnlockInfo() {
+    const prog = sim.cityProgress ? sim.cityProgress() : { done: false, tasks: 0, totalTasks: D.TASKS.length, stations: 0, totalStations: D.STATIONS_LIST.length, built: false };
+    const ready = MC.CITIES.filter(c => c.ready);
+    const cands = ready.filter(c => globalProgress.unlocked.indexOf(c.id) < 0);
+    return { prog: prog, cands: cands, ready: ready, canUnlock: !!prog.done && cands.length > 0, allUnlocked: !!prog.done && cands.length === 0 };
+  }
   function checkCityUnlock() {
-    if (!sim.cityProgress || !sim.cityProgress().done) return;
+    const info = cityUnlockInfo();
+    if (!info.prog.done) return;
     const b = cityBadge(cityId);
-    if (b.cleared) return;
-    b.cleared = true; b.clearedDay = sim.day; b.boarded = Math.round(sim.cumulative + sim.today.boarded);
-    globalProgress.totalBoarded = Math.round((globalProgress.totalBoarded || 0) + b.boarded);
-    MC.saveGlobal(globalProgress);
-    showUnlockCity();
+    if (!b.cleared) {
+      // 兼容老存档：已通关但徽章未记录时自动补点亮，并补弹一次选城窗口（仅首次）
+      b.cleared = true; b.clearedDay = sim.day; b.boarded = Math.round(sim.cumulative + sim.today.boarded);
+      globalProgress.totalBoarded = Math.round((globalProgress.totalBoarded || 0) + b.boarded);
+      MC.saveGlobal(globalProgress);
+      if (info.canUnlock) unlockNoticePending = true;
+    }
+    // 主循环调用时若弹窗空闲立即弹出；若正被日报/周报等占用则留给下一帧（解锁弹窗优先，不丢失）
+    if (unlockNoticePending && $('modal').hidden) { unlockNoticePending = false; showUnlockCity(); }
+  }
+  // 主界面城市浮标：常驻显示当前城市与主线进度；可解锁时高亮提示
+  function syncCityChip() {
+    const chip = $('cityChip'); if (!chip) return;
+    const info = cityUnlockInfo();
+    const mode = info.canUnlock ? 'unlock' : info.allUnlocked ? 'done' : 'normal';
+    const key = [cityId, mode, info.prog.tasks, info.prog.totalTasks, globalProgress.unlocked.length].join('|');
+    if (key === _cityChipKey) return;
+    _cityChipKey = key;
+    chip.className = 'city-chip' + (mode === 'unlock' ? ' can-unlock pulse' : mode === 'done' ? ' all-done' : '');
+    if (mode === 'unlock') {
+      chip.innerHTML = '<span class="cc-ic">🎉</span><span class="cc-txt"><b>' + esc(D.CITY.name) + '已通关 · 解锁下一城</b><small>点击选择下一座城市</small></span><i class="cc-badge">' + info.cands.length + '</i>';
+    } else if (mode === 'done') {
+      chip.innerHTML = '<span class="cc-ic">🏙</span><span class="cc-txt"><b>' + esc(D.CITY.name) + ' · 已全解锁</b><small>城市图鉴 · 可自由切换</small></span>';
+    } else {
+      chip.innerHTML = '<span class="cc-ic">🏙</span><span class="cc-txt"><b>' + esc(D.CITY.name) + ' · 主线 ' + info.prog.tasks + '/' + info.prog.totalTasks + '</b><small>城市图鉴 · 通关解锁新城市</small></span>';
+    }
+    chip.hidden = false;
+  }
+  function openCityEntry() {
+    const info = cityUnlockInfo();
+    if (info.canUnlock) { showUnlockCity(); return; }
+    openSheet('cities');
   }
   async function switchCity(id) {
     const c = MC.get(id);
@@ -73,41 +110,52 @@
     rebuildCityGeometry();
     ui.sheet = null; ui.selStation = D.CITY.startStation || D.LINES[0].stations[0];
     renderCityBrand();
+    _cityChipKey = '';
     _recoveryDone = false; _recoveryRunning = false;
     recoverFromIDB();
     updateHud(true); fitView(true, true); closeSheet(); syncWeatherChip();
     toast('已切换至 ' + D.CITY.name + ' · ' + (sim.day > 1 ? ('第 ' + sim.day + ' 天') : '新档'), 2400);
   }
   function showUnlockCity() {
-    const pool = ['bj', 'sh', 'gz', 'cd', 'hk'].map(id => MC.get(id)).filter(Boolean);
-    const cands = pool.filter(c => globalProgress.unlocked.indexOf(c.id) < 0);
-    let h = '<div class="sheet-sub">恭喜完成 ' + esc(D.CITY.name) + ' 全部铺轨任务 · 选择下一座城市</div>';
-    h += '<div class="card"><div class="card-name">解锁顺序由你决定</div><div class="meta">每完成一座城市的全部 ' + D.TASKS.length + ' 条铺轨主线任务，即可从候选池中任选一座解锁；已解锁城市可随时回切，进度与存档各自独立。</div></div>';
-    if (!cands.length) h += '<div class="card"><div class="meta">全部已上线城市均已解锁，可在城市图鉴中自由切换。</div></div>';
+    const prog = sim.cityProgress ? sim.cityProgress() : { done: false, tasks: 0, totalTasks: D.TASKS.length };
+    const ready = MC.CITIES.filter(c => c.ready);
+    const lockedReady = ready.filter(c => globalProgress.unlocked.indexOf(c.id) < 0);
+    const soon = MC.CITIES.filter(c => !c.ready);
+    let h = '<div class="sheet-sub">' + (prog.done ? '🎉 恭喜完成 ' + esc(D.CITY.name) + ' 全部铺轨任务 · 选择下一座城市' : esc(D.CITY.name) + ' 主线进度 ' + prog.tasks + '/' + prog.totalTasks + ' · 完成全部铺轨任务即可解锁下一城') + '</div>';
+    h += '<div class="card"><div class="card-name">解锁条件与规则</div><div class="meta">完成当前城市全部 ' + D.TASKS.length + ' 条铺轨主线任务（当前 ' + prog.tasks + '/' + prog.totalTasks + (prog.done ? ' · 已达成' : '') + '），即可从候选池中任选一座已上线城市解锁；已解锁城市可随时回切，进度与存档各自独立。</div></div>';
+    if (!lockedReady.length) h += '<div class="card"><div class="meta">全部已上线城市均已解锁，可在城市图鉴中自由切换。</div></div>';
     else {
-      h += '<div class="chips">';
-      for (const c of cands) h += '<button class="chip ' + (c.ready ? 'active' : '') + '" data-act="unlock-city" data-id="' + c.id + '"' + (c.ready ? '' : ' disabled') + '>' + esc(c.name) + (c.ready ? ' · 可解锁' : ' · 筹备中') + '</button>';
+      h += '<div class="sec">选择要解锁的城市 · 已上线 ' + ready.length + ' 座</div><div class="chips">';
+      for (const c of lockedReady) h += '<button class="chip active" data-act="unlock-city" data-id="' + c.id + '">' + esc(c.name) + ' · 解锁并进入</button>';
       h += '</div>';
     }
-    h += '<button class="btn block ghost" data-act="close-report" style="margin-top:10px">稍后再选</button>';
+    if (soon.length) h += '<div class="meta" style="margin-top:6px">筹备中：' + soon.map(c => esc(c.name)).join('、') + '（数据制作完成后开放）</div>';
+    h += '<button class="btn block soft" data-act="unlock-to-cities" style="margin-top:10px">查看城市图鉴与全部城市</button>';
+    h += '<button class="btn block ghost" data-act="close-report" style="margin-top:8px">稍后再选</button>';
     $('modalCard').innerHTML = h; $('modal').hidden = false;
   }
   function renderCities() {
+    const info = cityUnlockInfo();
+    const curProg = info.prog, ready = info.ready;
     let h = '<div class="sheet-sub">城市图鉴 · 已解锁 ' + globalProgress.unlocked.length + ' / ' + MC.CITIES.length + ' 座 · 各城进度与存档独立</div>';
     h += '<div class="card"><div class="card-row"><div class="card-name">累计运送乘客</div><span class="pill blue">' + fm(globalProgress.totalBoarded || 0) + ' 人次</span></div>';
-    h += '<div class="meta">完成某城全部铺轨任务后点亮城市徽章，并可从候选池任选下一座已上线城市解锁。</div></div>';
+    h += '<div class="meta">解锁条件：完成当前城市全部 ' + D.TASKS.length + ' 条铺轨主线任务 · 当前 ' + esc(D.CITY.name) + ' 主线进度 ' + curProg.tasks + '/' + curProg.totalTasks + (curProg.done ? ' · 已通关' : '') + '。</div></div>';
+    if (info.canUnlock) h += '<button class="btn block big" data-act="open-unlock" style="margin-bottom:8px">解锁下一座城市 · 由你选择</button>';
+    else if (!curProg.done) h += '<div class="card"><div class="meta">继续完成 ' + esc(D.CITY.name) + ' 主线铺轨任务（还剩 ' + (curProg.totalTasks - curProg.tasks) + ' 条），完成后回到这里或点击主界面左上角城市浮标即可解锁下一城。</div></div>';
     for (const c of MC.CITIES) {
       const unlocked = globalProgress.unlocked.indexOf(c.id) >= 0;
       const b = globalProgress.badges[c.id] || {};
       const cur = c.id === cityId;
-      h += '<div class="card"><div class="card-row"><div class="card-name">' + esc(c.name) + (cur ? ' <span class="pill on">当前</span>' : unlocked ? ' <span class="pill blue">已解锁</span>' : ' <span class="pill off">' + (c.ready ? '待解锁' : '筹备中') + '</span>') + '</div>';
+      const canUnlockThis = !unlocked && c.ready && curProg.done;
+      h += '<div class="card"><div class="card-row"><div class="card-name">' + esc(c.name) + (cur ? ' <span class="pill on">当前</span>' : unlocked ? ' <span class="pill blue">已解锁</span>' : ' <span class="pill off">' + (c.ready ? (canUnlockThis ? '可解锁' : '待解锁') : '筹备中') + '</span>') + '</div>';
       if (unlocked && c.ready && !cur) h += '<button class="btn soft small" data-act="switch-city" data-id="' + c.id + '">切换</button>';
-      h += '</div><div class="meta">' + esc(c.logoName || (c.name + '地铁')) + (b.cleared ? ' · 徽章已点亮（第 ' + b.clearedDay + ' 天通关，累计 ' + fm(b.boarded || 0) + ' 人次）' : unlocked ? ' · 待完成全部铺轨任务' : ' · 通关上一城市后可自由选择') + '</div></div>';
+      else if (canUnlockThis) h += '<button class="btn small" data-act="unlock-city" data-id="' + c.id + '">解锁并进入</button>';
+      h += '</div><div class="meta">' + esc(c.logoName || (c.name + '地铁')) + (b.cleared ? ' · 徽章已点亮（第 ' + b.clearedDay + ' 天通关，累计 ' + fm(b.boarded || 0) + ' 人次）' : unlocked ? ' · 待完成全部 ' + D.TASKS.length + ' 条主线铺轨任务' : c.ready ? (canUnlockThis ? ' · 当前城市已通关，可立即解锁' : ' · 需先完成当前城市全部 ' + D.TASKS.length + ' 条主线铺轨任务') : ' · 数据制作中，后续开放') + '</div></div>';
     }
     h += '<button class="btn block ghost" data-act="close-sheet" style="margin-top:6px">返回</button>';
     return h;
   }
-  window.__metro = { get sim() { return sim; }, get view() { return view; }, get ui() { return ui; }, get audio() { return AudioBox; }, get weatherFx() { return WeatherFX; }, get weatherAudio() { return WeatherAudio; }, get mailDigest() { return mailDigest; }, get cityId() { return cityId; }, get cityDef() { return cityDef; }, get keys() { return keys; }, get globalProgress() { return globalProgress; }, renderCityBrand, switchCity, checkCityUnlock, showUnlockCity, renderCities, cloudCodeKey };
+  window.__metro = { get sim() { return sim; }, get view() { return view; }, get ui() { return ui; }, get audio() { return AudioBox; }, get weatherFx() { return WeatherFX; }, get weatherAudio() { return WeatherAudio; }, get mailDigest() { return mailDigest; }, get cityId() { return cityId; }, get cityDef() { return cityDef; }, get keys() { return keys; }, get globalProgress() { return globalProgress; }, renderCityBrand, switchCity, checkCityUnlock, showUnlockCity, renderCities, openCityEntry, cityUnlockInfo, syncCityChip, cloudCodeKey };
 
   let AUTO = keys.main, BACKUP = keys.backup, SNAPS = keys.snaps;
   function idbKeys() { return { autosave: keys.idb + 'autosave', snapshot_best: keys.idb + 'snapshot_best', snaps: [1, 2, 3].map(i => keys.idb + 'snap' + i) }; }
@@ -2059,6 +2107,10 @@
   // 线路管理 / 区间快车面板随时间推进自动刷新快车状态（运行中 / 待命 / 今日已收班），避免停留在旧状态
   let _sheetSig = '', _sheetSigAt = 0;
   function sheetLiveSig() {
+    if (ui.sheet === 'cities') {
+      const p = sim.cityProgress ? sim.cityProgress() : { tasks: 0, totalTasks: 0 };
+      return 'cities|' + cityId + '|' + p.tasks + '|' + p.totalTasks + '|' + globalProgress.unlocked.length + '|' + Object.keys(globalProgress.badges).length;
+    }
     if (ui.sheet === 'tasks') {
       let sig = 'tasks|' + sim.day + '|' + (sim.tasks.current || '') + '|' + sim.tasks.done.length + '|';
       if (sim.daily) for (const t of sim.daily.tasks) sig += t.kind + ':' + (t.done ? 1 : 0) + ':' + Math.round(t.pct || 0) + ':' + t.target + ':' + t.reward + ';';
@@ -2084,7 +2136,7 @@
     return sig;
   }
   function refreshSheetLive(now) {
-    if (!ui.sheet || (ui.sheet !== 'routes' && ui.sheet !== 'shortturn' && ui.sheet !== 'tasks' && ui.sheet !== 'events' && ui.sheet !== 'mail')) return;
+    if (!ui.sheet || (ui.sheet !== 'routes' && ui.sheet !== 'shortturn' && ui.sheet !== 'tasks' && ui.sheet !== 'events' && ui.sheet !== 'mail' && ui.sheet !== 'cities')) return;
     if (now - _sheetSigAt < 600) return; _sheetSigAt = now;
     const sig = sheetLiveSig();
     if (sig && sig !== _sheetSig) renderSheet();
@@ -3137,6 +3189,19 @@
       case 'toggle-weather-fx': sim.settings.weatherFx = sim.settings.weatherFx === false; sim.save(); renderSheet(); toast(sim.settings.weatherFx !== false ? '天气画面效果已开启' : '天气画面效果已关闭'); break;
       case 'toggle-weather-sfx': sim.settings.weatherSfx = sim.settings.weatherSfx === false; sim.save(); renderSheet(); if (sim.settings.weatherSfx === false) WeatherAudio.stop(); toast(sim.settings.weatherSfx !== false ? '天气环境音已开启' : '天气环境音已关闭'); break;
       case 'open-cities': openSheet('cities'); break;
+      case 'open-unlock': showUnlockCity(); break;
+      case 'unlock-city': {
+        const uc = MC.get(id);
+        if (uc && uc.ready && globalProgress.unlocked.indexOf(id) < 0) {
+          const ci = cityUnlockInfo();
+          if (!ci.prog.done) { toast('需先完成当前城市全部 ' + D.TASKS.length + ' 条铺轨主线任务'); break; }
+          unlockNoticePending = false;
+          globalProgress.unlocked.push(id); MC.saveGlobal(globalProgress);
+          $('modal').hidden = true;
+          switchCity(id);
+        }
+        break;
+      }
       case 'switch-city': switchCity(id); break;
       case 'open-weather': showWeather(); break;
       case 'open-achv': openSheet('achv'); break;
@@ -3489,7 +3554,10 @@
     const focus = ui.selStation && sim.stations[ui.selStation] && sim.stations[ui.selStation].built ? ui.selStation : (D.CITY.startStation || D.LINES[0].stations[0]);
     $('tickerMain').textContent = focus + ' · ' + sim.dateString(m.day) + ' · 今日 ' + (sim.today.boarded / 10000).toFixed(1) + ' 万人 · 票款 ' + money(m.revenue);
     const totalSt = D.STATIONS_LIST.length;
-    $('tickerTask').textContent = curTask ? (curTask.id + ' ' + curTask.name + ' · ' + curTask.desc) : (sim._builtList.length >= totalSt ? sim.dateParts(sim.day).y + ' 全网 ' + totalSt + ' 站已全部建成通车 · 自由运营并逐年延续' : '年度目标 · 已通车 ' + sim._builtList.length + '/' + totalSt + ' 站 · 建成全部 ' + D.LINES.length + ' 条线');
+    const cprog = sim.cityProgress ? sim.cityProgress() : null;
+    let ttask = curTask ? (curTask.id + ' ' + curTask.name + ' · ' + curTask.desc) : (sim._builtList.length >= totalSt ? sim.dateParts(sim.day).y + ' 全网 ' + totalSt + ' 站已全部建成通车 · 自由运营并逐年延续' : '年度目标 · 已通车 ' + sim._builtList.length + '/' + totalSt + ' 站 · 建成全部 ' + D.LINES.length + ' 条线');
+    if (!curTask && cprog && cprog.done && cityUnlockInfo().canUnlock) ttask = '主线 ' + cprog.tasks + '/' + cprog.totalTasks + ' 已通关 · 点左上角解锁下一城';
+    $('tickerTask').textContent = ttask;
     $('bTasks').textContent = curTask ? (D.TASKS.indexOf(curTask) + 1) : '✓';
     $('bBuild').textContent = sim.buildableSegs().length;
     $('bRoutes').textContent = sim.routes.length;
@@ -3498,10 +3566,10 @@
     const dPending = !!(sim.daily && sim.daily.tasks && sim.daily.tasks.some(t => !t.done));
     const bT = $('bTasks'); if (bT) bT.classList.toggle('daily-pending', dPending);
     const hb = $('heatBtn'); if (hb) hb.classList.toggle('active', sim.settings.heatMap !== false);
-    syncEventBar(); syncNewsBtn();
-    const hint = $('hint');
-    if (!sim.routes.length && !sim.settings.oldPlayer) { hint.style.display = 'block'; } else { hint.style.display = 'none'; }
+    syncEventBar(); syncNewsBtn(); syncCityChip();
     updateBuildStrip();
+    const hint = $('hint');
+    if (!sim.routes.length && !sim.settings.oldPlayer && $('buildStrip').hidden) { hint.style.display = 'block'; } else { hint.style.display = 'none'; }
   }
   function updateBuildStrip() {
     const el = $('buildStrip'); if (!el) return;
@@ -3544,7 +3612,9 @@
     syncVis(pausedByUI ? 0 : dt);
     view.shiftY += (view.shiftTarget - view.shiftY) * Math.min(1, dt * 9);
     const modalHidden = $('modal').hidden;
-    if (sim.lastAnnual && modalHidden) { const annual = sim.consumeAnnual(); sim.consumeReport(); sim.consumeMonthly(); sim.consumeWeekly(); showAnnual(annual); }
+    checkCityUnlock();
+    if (modalHidden && unlockNoticePending) { unlockNoticePending = false; showUnlockCity(); }
+    else if (sim.lastAnnual && modalHidden) { const annual = sim.consumeAnnual(); sim.consumeReport(); sim.consumeMonthly(); sim.consumeWeekly(); showAnnual(annual); }
     else if (modalHidden && sim.lastMonthly) { showMonthly(sim.consumeMonthly()); }
     else if (modalHidden && sim.lastWeekly) { showWeekly(sim.consumeWeekly()); }
     else if (modalHidden) { const rep = sim.consumeReport(); if (rep && sim.settings.dailyReport) { showReport(rep); } }
@@ -3562,7 +3632,6 @@
       syncLiveWeather(false);
     }
     consumeSocialNotices(now);
-    checkCityUnlock();
     refreshSheetLive(now);
     updateHud();
     syncWeatherChip();
@@ -3611,13 +3680,15 @@
   { const nb = $('newsBtn'); if (nb) nb.addEventListener('click', () => { if (ui.sheet === 'mail') closeSheet(); else openSheet('mail'); }); }
   { const hb = $('heatBtn'); if (hb) hb.addEventListener('click', () => { sim.settings.heatMap = sim.settings.heatMap === false; sim.save(); updateHud(true); toast(sim.settings.heatMap !== false ? '已开启拥堵热力显示' : '已关闭拥堵热力显示', 1400); }); }
   { const wc = $('weatherChip'); if (wc) wc.addEventListener('click', () => showWeather()); }
+  { const cc = $('cityChip'); if (cc) cc.addEventListener('click', () => openCityEntry()); }
   setInterval(() => { if (!document.hidden) syncLiveWeather(false); }, 60000);
   $('modalCard').addEventListener('click', e => {
-    const el = e.target.closest('[data-act="close-report"]'); if (el) { $('modal').hidden = true; }
+    const el = e.target.closest('[data-act="close-report"]'); if (el) { unlockNoticePending = false; $('modal').hidden = true; }
     const ws = e.target.closest('[data-act="weather-to-settings"]'); if (ws) { $('modal').hidden = true; openSheet('settings'); }
-    const uc = e.target.closest('[data-act="unlock-city"]'); if (uc && !uc.disabled) { const cid = uc.dataset.id; const c = MC.get(cid); if (c && c.ready && globalProgress.unlocked.indexOf(cid) < 0) { globalProgress.unlocked.push(cid); MC.saveGlobal(globalProgress); $('modal').hidden = true; switchCity(cid); } }
+    const tc = e.target.closest('[data-act="unlock-to-cities"]'); if (tc) { unlockNoticePending = false; $('modal').hidden = true; openSheet('cities'); }
+    const uc = e.target.closest('[data-act="unlock-city"]'); if (uc && !uc.disabled) { const cid = uc.dataset.id; const c = MC.get(cid); if (c && c.ready && globalProgress.unlocked.indexOf(cid) < 0) { unlockNoticePending = false; globalProgress.unlocked.push(cid); MC.saveGlobal(globalProgress); $('modal').hidden = true; switchCity(cid); } }
   });
-  $('modal').addEventListener('click', e => { if (e.target === $('modal')) $('modal').hidden = true; });
+  $('modal').addEventListener('click', e => { if (e.target === $('modal')) { unlockNoticePending = false; $('modal').hidden = true; } });
   $('boardCard').addEventListener('click', e => { if (e.target.closest('[data-act="close-board"]')) $('boardModal').hidden = true; });
   $('boardModal').addEventListener('click', e => { if (e.target === $('boardModal')) $('boardModal').hidden = true; });
   function unlockAudio() { AudioBox.unlock(); syncAudio(); }
