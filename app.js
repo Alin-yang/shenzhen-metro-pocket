@@ -765,7 +765,7 @@
     autoOpen: false, autoArmed: false,
     newLine: { lineId: null, fromIdx: 0, toIdx: 1, model: 'a6', consist: 'std', hw: 480, service: 'local' },
     shortturn: { lineId: 'L1', period: 'am', fromIdx: 0, toIdx: 1, stops: [], model: 'a6', consist: 'std', hw: 300, touched: false, dirty: false },
-    stationsQuery: '', stationsFilter: 'all', stUnbuiltShown: 24, stBuiltShown: 40, locateName: '', locateUntil: 0, settingsTracksOpen: false, importText: '', importConfirm: '', reportShown: false, report: null,
+    stationsQuery: '', stationsFilter: 'all', stBuiltSort: 'urgency', stUnbuiltShown: 24, stBuiltShown: 40, locateName: '', locateUntil: 0, settingsTracksOpen: false, importText: '', importConfirm: '', reportShown: false, report: null,
   };
 
   /* ---------------- 地图绘制 ---------------- */
@@ -2382,13 +2382,19 @@
     const over = Math.max(0, x.parked - x.platforms);
     const tier = x.tier === 'hub' ? '枢纽站' : x.tier === 'interchange' ? '换乘站' : '普通站';
     const capNow = sim.cash >= x.expandCost; const maxed = x.platforms >= x.maxPlatforms;
-    return '<div class="card"><div class="card-row"><div class="card-name">' + esc(x.name) + ' <span class="pill">' + tier + '</span>' + (x.served ? '' : ' <span class="pill orange">待通车</span>') + ' ' + x.def.lines.map(id => '<span class="dot" style="background:' + sim.line(id).color + '"></span>').join('') + '</div>' +
+    const perPlat = Math.round(x.cap / Math.max(1, x.platforms));
+    const nextCap = x.cap + perPlat;
+    const advCls = x.advice === '建议扩建' ? 'red' : x.advice === '视客流扩建' ? 'orange' : x.advice === '容量充足' ? 'on' : x.advice === '待通车' ? 'blue' : 'off';
+    const needExpand = x.advice === '建议扩建' || x.advice === '视客流扩建';
+    return '<div class="card"><div class="card-row"><div class="card-name">' + esc(x.name) + ' <span class="pill">' + tier + '</span>' + (x.served ? '' : ' <span class="pill blue">待通车</span>') + ' ' + x.def.lines.map(id => '<span class="dot" style="background:' + sim.line(id).color + '"></span>').join('') + '</div>' +
       '<span class="pill ' + (over ? 'red' : x.parked ? 'blue' : 'on') + '">站台 ' + x.platforms + '/' + x.maxPlatforms + ' · 站内 ' + x.parked + (over ? '（超' + over + '）' : '') + '</span></div>' +
       '<div class="kv-grid"><div class="kv"><span>待运</span><b>' + x.waiting + ' 人</b></div><div class="kv"><span>运走率</span><b class="' + (x.serveRate >= 0.95 ? 'good' : x.serveRate >= 0.7 ? 'warn' : 'bad') + '">' + pc(x.serveRate) + '</b></div>' +
-      '<div class="kv"><span>日需求</span><b>' + fm(x.demand) + ' 人</b></div><div class="kv"><span>客流上限</span><b>' + pc(x.ratio) + ' · ' + fm(x.waiting) + '/' + fm(x.cap) + '</b></div></div>' +
-      '<div class="bar ' + (x.ratio > 0.95 ? 'red' : '') + '"><i style="width:' + Math.round(clamp(x.ratio, 0, 1) * 100) + '%"></i></div>' +
+      '<div class="kv"><span>日需求</span><b>' + fm(x.demand) + ' 人</b></div><div class="kv"><span>高峰负荷</span><b class="' + (x.peakRatio >= 0.75 ? 'bad' : x.peakRatio >= 0.5 ? 'warn' : 'good') + '">' + pc(x.peakRatio) + ' · ' + fm(x.peakWaiting) + '/' + fm(x.cap) + '</b></div></div>' +
+      '<div class="bar ' + (x.peakRatio >= 0.75 ? 'red' : '') + '"><i style="width:' + Math.round(clamp(x.peakRatio, 0, 1) * 100) + '%"></i></div>' +
+      '<div class="st-advice"><span class="pill ' + advCls + '">' + esc(x.advice) + '</span>' +
+      (maxed ? '<span class="meta">站台容量已到顶</span>' : '<span class="meta">扩 1 座后容量 ' + fm(nextCap) + ' 人 · ' + money(x.expandCost) + '</span>') + '</div>' +
       '<div class="btn-row"><button class="btn soft small" data-act="open-board" data-id="' + x.name + '">查看详情</button>' +
-      '<button class="btn small ' + (maxed || !capNow ? '' : 'orange') + '" data-act="expand-platform" data-id="' + x.name + '" ' + (maxed || !capNow ? 'disabled' : '') + '>' + (maxed ? '站台已到顶' : '+1 站台 · ' + money(x.expandCost)) + '</button></div></div>';
+      '<button class="btn small ' + (needExpand && capNow ? 'orange' : '') + '" data-act="expand-platform" data-id="' + x.name + '" ' + (maxed || !capNow ? 'disabled' : '') + '>' + (maxed ? '站台已到顶' : '+1 站台 · ' + money(x.expandCost)) + '</button></div></div>';
   }
   function stUnbuiltRow(u) {
     const q = u.quote;
@@ -2419,19 +2425,27 @@
         h += '</div>';
       }
     }
-    // 2) 已建成：排在后面，站台扩建价从高到低，站台已到顶（建设完毕）的再往后
+    // 2) 已建成：排在后面；默认按扩建紧迫度，可切换按造价（已到顶排后）
     if (f !== 'unbuilt' && stats.built > 0) {
       const allB = sim._builtList.map(n => sim.stationInfo(n)).filter(x => match(x.name));
       if (!q || allB.length) {
+        const sortMode = ui.stBuiltSort === 'price' ? 'price' : 'urgency';
+        const rank = x => x.advice === '建议扩建' ? 0 : x.advice === '视客流扩建' ? 1 : x.advice === '容量充足' ? 2 : x.advice === '待通车' ? 3 : 4;
         allB.sort((a, b) => {
-          const am = a.platforms >= a.maxPlatforms, bm = b.platforms >= b.maxPlatforms;
-          if (am !== bm) return am ? 1 : -1;
-          if (!am && b.expandCost !== a.expandCost) return b.expandCost - a.expandCost;
-          return b.waitingExact - a.waitingExact || b.demand - a.demand;
+          if (sortMode === 'price') {
+            const am = a.platforms >= a.maxPlatforms, bm = b.platforms >= b.maxPlatforms;
+            if (am !== bm) return am ? 1 : -1;
+            if (!am && b.expandCost !== a.expandCost) return b.expandCost - a.expandCost;
+            return b.waitingExact - a.waitingExact || b.demand - a.demand;
+          }
+          const ar = rank(a), br = rank(b);
+          if (ar !== br) return ar - br;
+          return b.peakRatio - a.peakRatio || a.expandCost - b.expandCost || b.waitingExact - a.waitingExact;
         });
         const capB = q ? 300 : Math.max(40, ui.stBuiltShown || 40);
         const shownB = allB.slice(0, capB);
-        h += '<div class="sec">已建成 ' + stats.built + ' 座 <small>站台扩建价从高到低 · 已到顶排在后面</small></div>';
+        h += '<div class="st-sort-row"><div class="sec" style="margin:0">已建成 ' + stats.built + ' 座 <small>' + (sortMode === 'price' ? '扩建价从高到低 · 已到顶排后' : '按高峰负荷紧迫度 · 同档造价低优先') + '</small></div>' +
+          '<div class="chips">' + [['urgency', '按紧张度'], ['price', '按造价']].map(it => '<button class="chip ' + (sortMode === it[0] ? 'on' : '') + '" data-act="st-sort" data-id="' + it[0] + '">' + it[1] + '</button>').join('') + '</div></div>';
         for (const x of shownB) h += stBuiltCard(x);
         if (allB.length > shownB.length) h += '<button class="btn soft small block" data-act="st-more-built">展开更多（还有 ' + (allB.length - shownB.length) + ' 座）</button>';
         else if (shownB.length && allB.length > 12) h += '<div class="foot-note" style="margin:2px 0 4px">已列出全部 ' + allB.length + ' 座已建成车站；点击「查看详情」进入本站大屏。</div>';
@@ -2527,7 +2541,7 @@
       h += '<div class="sec">参考去向 · ' + esc(stName) + '</div><div class="card">';
       if (!info.dests.length) h += '<div class="meta">暂无可达去向</div>';
       for (const d of info.dests) h += '<div class="kv" style="margin-top:6px"><span>' + esc(d.name) + '</span><b>' + Math.round(d.share * 100) + '%</b></div><div class="bar"><i style="width:' + Math.round(d.share * 100) + '%"></i></div>';
-      h += '<div class="meta" style="margin-top:8px">站台 ' + info.platforms + ' 座 · 站内 ' + info.parked + ' 列 · 待运 ' + info.waiting + ' 人 · 客流上限 ' + pc(info.ratio) + '</div>' +
+      h += '<div class="meta" style="margin-top:8px">站台 ' + info.platforms + ' 座 · 站内 ' + info.parked + ' 列 · 待运 ' + info.waiting + ' 人 · 高峰负荷 ' + pc(info.peakRatio) + '（' + esc(info.advice) + '）</div>' +
         '<div class="btn-row"><button class="btn soft small" data-act="open-board" data-id="' + esc(stName) + '">停站与车次</button><button class="btn small" data-act="open-dispatch" data-id="' + esc(stName) + '">从本站发车</button></div></div>';
     }
     // 车站客流榜
@@ -2810,6 +2824,7 @@
         renderSheet(); updateHud(); break;
       }
       case 'st-filter': ui.stationsFilter = (id === 'built' || id === 'unbuilt') ? id : 'all'; ui.stUnbuiltShown = 24; ui.stBuiltShown = 40; renderSheet(); break;
+      case 'st-sort': ui.stBuiltSort = id === 'price' ? 'price' : 'urgency'; ui.stBuiltShown = 40; renderSheet(); break;
       case 'st-more-unbuilt': ui.stUnbuiltShown = Math.max(24, ui.stUnbuiltShown || 24) + 40; renderSheet(); break;
       case 'st-more-built': ui.stBuiltShown = Math.max(40, ui.stBuiltShown || 40) + 40; renderSheet(); break;
       case 'locate-st': {

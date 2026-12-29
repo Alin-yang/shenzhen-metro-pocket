@@ -130,7 +130,7 @@
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-29m';
+      this.build = '2026-12-29n';
       this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
@@ -163,7 +163,7 @@
       this.stations = {};
       for (const n in DEF) {
         const d = DEF[n];
-        this.stations[n] = { built: false, platforms: P.initPlatforms[d.tier], waiting: 0, groups: {}, gkm: {}, dests: [], served: 0, generated: 0, denied: 0, dayGen: 0, dayServed: 0, expanded: 0 };
+        this.stations[n] = { built: false, platforms: P.initPlatforms[d.tier], waiting: 0, groups: {}, gkm: {}, dests: [], served: 0, generated: 0, denied: 0, dayGen: 0, dayServed: 0, expanded: 0, dayPeak: 0, lastPeak: 0 };
       }
       this.segs = {};
       for (const id in SEGDEF) {
@@ -219,7 +219,8 @@
     capOf(name) { const st = this.stations[name]; return st.platforms * P.capPerPlatform[DEF[name].tier]; }
     platformExpandCost(name) {
       const st = this.stations[name]; const d = DEF[name];
-      return Math.round(P.platformCost[d.tier] * Math.pow(P.platformGrowth, st.platforms - P.initPlatforms[d.tier]));
+      const cap = { normal: 800000, interchange: 2000000, hub: 5000000 }[d.tier] || 5000000;
+      return Math.min(cap, Math.round(P.platformCost[d.tier] * Math.pow(P.platformGrowth, Math.max(0, st.platforms - P.initPlatforms[d.tier]))));
     }
     isServiceTime() { return this.dayTime < 64800; }
     clockSec() { return (21600 + this.dayTime) % 86400; }
@@ -1108,10 +1109,12 @@
     _ticketSnapshot(name, route) {
       const st = this.stations[name];
       const cap = st ? this.capOf(name) : 1;
+      const peak = st ? Math.max(st.dayPeak || 0, st.lastPeak || 0) : 0;
       const tcap = route ? this.trainCapacityBy(route.modelId, route.consist) : 1608;
       const queueTrains = st ? st.waiting / Math.max(1, tcap) : 0;
       return {
         waiting: Math.round(st ? st.waiting : 0), cap, ratio: st ? st.waiting / Math.max(1, cap) : 0,
+        peakRatio: peak / Math.max(1, cap),
         queueTrains: Math.round(queueTrains * 10) / 10, pressure: clamp(queueTrains / 0.8, 0, 1),
         platforms: st ? st.platforms : 0, headway: route ? route.headway : P.maxHeadwaySec,
         trains: route ? route.trains.length : 0, loadPct: Math.round(this._routeAvgLoad(route) * 100),
@@ -1130,7 +1133,9 @@
       const feasibleH = Math.max(safeTarget, targetH);
       const price = route ? this.trainPrice(route.modelId, route.consist) : 0;
       const expandCost = st ? this.platformExpandCost(name) : 0;
-      const canExpand = st && st.platforms < P.maxPlatforms[DEF[name].tier];
+      const snap = st ? this._ticketSnapshot(name, route) : null;
+      const needPlatform = snap && (snap.ratio > 0.65 || snap.peakRatio > 0.75);
+      const canExpand = st && st.platforms < P.maxPlatforms[DEF[name].tier] && (kind === 'platform' || (kind === 'event' && ev && ev.kind === 'crowd') || needPlatform);
       const addTrain = route ? { type: 'addTrain', label: '加购 1 列车', routeId: route.id, station: '', sec: 0, cost: price, note: '为 ' + this.routeName(route) + ' 增开 1 列，约 ' + this._wan(price) } : null;
       const shorten = route && feasibleH < curH ? { type: 'headway', label: '缩短间隔至 ' + Math.round(feasibleH / 60) + ' 分', routeId: route.id, station: '', sec: feasibleH, cost: 0, note: this.routeName(route) + ' 间隔 ' + Math.round(curH / 60) + ' 分 → ' + Math.round(feasibleH / 60) + ' 分（配车可承受）' } : null;
       const expand = canExpand ? { type: 'expandPlatform', label: '扩建站台', routeId: '', station: name, sec: 0, cost: expandCost, note: name + ' 站台扩至 ' + (st.platforms + 1) + ' 座，约 ' + this._wan(expandCost) } : null;
@@ -2125,6 +2130,7 @@
       for (const n of this._builtList) {
         const st = this.stations[n];
         const cap = this.capOf(n); const ratio = st.waiting / Math.max(1, cap);
+        if (st.waiting > (st.dayPeak || 0)) st.dayPeak = st.waiting;
         if (ratio > maxCrowd) maxCrowd = ratio;
         if (ratio > 0.95) crowded++;
       }
@@ -2236,7 +2242,7 @@
       this.day++;
       this.today = this._blankToday(); this.today.day = this.day;
       if (this._pendingRatingBonus) { this.today.subsidy += this._pendingRatingBonus; this._pendingRatingBonus = 0; }
-      for (const n of this._builtList) { const st = this.stations[n]; st.waiting = 0; st.groups = {}; st.gkm = {}; st.dayGen = 0; st.dayServed = 0; }
+      for (const n of this._builtList) { const st = this.stations[n]; st.lastPeak = st.dayPeak || 0; st.dayPeak = 0; st.waiting = 0; st.groups = {}; st.gkm = {}; st.dayGen = 0; st.dayServed = 0; }
       for (const r of this.routes) { r.departCount = Math.round(r.departCount * 0.5); r.lateCount = Math.round(r.lateCount * 0.5); r.lastDepart = { '1': -1e9, '-1': -1e9 }; r.dayBoarded = 0; r.dayRev = 0; }
       this.hourly = new Array(24).fill(0);
       if (this.settings.oldPlayer) { try { const plan = this.computeAutoPlan(); if (plan.totalDeficit || (plan.headwayChanges && plan.headwayChanges.length)) this.applyAutoPlan(plan); } catch (e) {} }
@@ -2262,6 +2268,9 @@
     stationInfo(name) {
       const st = this.stations[name]; const d = DEF[name];
       const cap = this.capOf(name); const ratio = st.waiting / Math.max(1, cap);
+      const peakWaiting = Math.round(Math.max(st.dayPeak || 0, st.lastPeak || 0));
+      const peakRatio = peakWaiting / Math.max(1, cap);
+      const maxPlatforms = Math.max(P.maxPlatforms[d.tier], st.platforms); // 旧档保留已建站台，不回退资产
       let parked = 0;
       for (const t of this.trains) {
         if (t.state !== 'TURN') continue;
@@ -2271,7 +2280,8 @@
       const serveRate = st.dayGen > 0 ? clamp(st.dayServed / st.dayGen, 0, 1) : 1;
       const served = !!(this._served && this._served.stops[name]);
       const demand = served ? Math.round(d.weight * P.baseDemand * (0.4 + 0.6 * this.sat / 100) * (st._originF || 1) * this.demandMulAt(name)) : 0;
-      return { name, def: d, built: st.built, served, platforms: st.platforms, maxPlatforms: P.maxPlatforms[d.tier], cap, waiting: Math.round(st.waiting), waitingExact: st.waiting, ratio, parked, serveRate, demand, denied: st.denied, tier: d.tier, expandCost: this.platformExpandCost(name), groups: st.groups, dests: st.dests };
+      const advice = maxPlatforms <= st.platforms ? '到顶' : !served ? '待通车' : peakRatio >= 0.75 ? '建议扩建' : peakRatio >= 0.5 ? '视客流扩建' : '容量充足';
+      return { name, def: d, built: st.built, served, platforms: st.platforms, maxPlatforms, cap, waiting: Math.round(st.waiting), waitingExact: st.waiting, ratio, peakWaiting, peakRatio, advice, parked, serveRate, demand, denied: st.denied, tier: d.tier, expandCost: this.platformExpandCost(name), groups: st.groups, dests: st.dests };
     }
     stationArrivals(name, limit) {
       limit = limit || 12; const out = [];
@@ -2301,7 +2311,7 @@
     /* ---------------- 存档 ---------------- */
     serialize() {
       const st = {};
-      for (const n in this.stations) { const x = this.stations[n]; st[n] = { built: x.built, platforms: x.platforms, waiting: x.waiting, groups: x.groups, gkm: x.gkm || {}, served: x.served, generated: x.generated, denied: x.denied, dayGen: x.dayGen, dayServed: x.dayServed, expanded: x.expanded }; }
+      for (const n in this.stations) { const x = this.stations[n]; st[n] = { built: x.built, platforms: x.platforms, waiting: x.waiting, groups: x.groups, gkm: x.gkm || {}, served: x.served, generated: x.generated, denied: x.denied, dayGen: x.dayGen, dayServed: x.dayServed, expanded: x.expanded, dayPeak: x.dayPeak || 0, lastPeak: x.lastPeak || 0 }; }
       const sg = {};
       for (const id in this.segs) { const x = this.segs[id]; sg[id] = { built: x.built, building: x.building, progress: x.progress, grade: x.grade, buildDur: x.buildDur, limit: x.limit, closed: x.closed }; }
       return JSON.stringify({
@@ -2410,15 +2420,17 @@
       // ---- 站点 ----
       this.stations = {};
       for (const n in DEF) {
-        const base = { built: false, platforms: P.initPlatforms[DEF[n].tier], waiting: 0, groups: {}, gkm: {}, dests: [], served: 0, generated: 0, denied: 0, dayGen: 0, dayServed: 0, expanded: 0 };
+        const base = { built: false, platforms: P.initPlatforms[DEF[n].tier], waiting: 0, groups: {}, gkm: {}, dests: [], served: 0, generated: 0, denied: 0, dayGen: 0, dayServed: 0, expanded: 0, dayPeak: 0, lastPeak: 0 };
         const sv = (s.stations && typeof s.stations === 'object' && s.stations[n]) || {};
         base.built = !!sv.built;
-        base.platforms = Math.max(1, Math.min(P.maxPlatforms[DEF[n].tier], int(sv.platforms, base.platforms)));
+        // 旧档兼容：参数下调后保留已建站台数，不强制回收玩家资产
+        base.platforms = Math.max(1, Math.min(999, Math.max(P.maxPlatforms[DEF[n].tier], int(sv.platforms, base.platforms))));
         base.waiting = Math.max(0, num(sv.waiting, 0));
         if (sv.groups && typeof sv.groups === 'object') { for (const k in sv.groups) { const v = num(sv.groups[k], 0); if (v > 0) base.groups[k] = v; } }
         if (sv.gkm && typeof sv.gkm === 'object') { for (const k in sv.gkm) { if (base.groups[k]) { const v = num(sv.gkm[k], 0); if (v >= 0) base.gkm[k] = v; } } }
         base.served = Math.max(0, num(sv.served, 0)); base.generated = Math.max(0, num(sv.generated, 0));
         base.denied = Math.max(0, num(sv.denied, 0)); base.dayGen = Math.max(0, num(sv.dayGen, 0)); base.dayServed = Math.max(0, num(sv.dayServed, 0)); base.expanded = Math.max(0, int(sv.expanded, 0));
+        base.dayPeak = Math.max(0, num(sv.dayPeak, 0)); base.lastPeak = Math.max(0, num(sv.lastPeak, 0));
         this.stations[n] = base;
       }
 

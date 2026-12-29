@@ -509,6 +509,11 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
 .tk-esc { font-size: 11px; color: #a15c00; background: #fff7e8; border-radius: 8px; padding: 6px 8px; margin: 6px 0; }
 .tk-res { font-size: 11px; color: #0e7a49; background: #eaf9f1; border-radius: 8px; padding: 7px 9px; margin: 6px 0; }
 .news-btn.has-ticket { border-color: #f0b27a; background: #fff5e8; color: #8a4b00; box-shadow: 0 3px 10px rgba(214,120,20,.18); }
+.st-sort-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin: 12px 0 8px; }
+.st-sort-row .chips { gap: 5px; }
+.st-sort-row .chip { padding: 4px 9px; font-size: 11px; }
+.st-advice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0 0; }
+.st-advice .meta { font-size: 10.5px; }
 
 @media (max-width: 390px) {
   .hud { gap: 5px; padding: 6px 7px; margin: 8px 8px 0; }
