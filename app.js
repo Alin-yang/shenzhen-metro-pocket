@@ -26,7 +26,7 @@
     document.documentElement.style.setProperty('--city-accent', c.accent || '#1f9944');
     document.title = '口袋地铁 · ' + (c.name || '深圳');
   }
-  window.__metro = { get sim() { return sim; }, get view() { return view; }, get ui() { return ui; }, get audio() { return AudioBox; }, get weatherFx() { return WeatherFX; }, get weatherAudio() { return WeatherAudio; }, renderCityBrand };
+  window.__metro = { get sim() { return sim; }, get view() { return view; }, get ui() { return ui; }, get audio() { return AudioBox; }, get weatherFx() { return WeatherFX; }, get weatherAudio() { return WeatherAudio; }, get mailDigest() { return mailDigest; }, renderCityBrand };
 
   const AUTO = MetroSim.SAVE_KEYS.main, BACKUP = MetroSim.SAVE_KEYS.backup, SNAPS = MetroSim.SAVE_KEYS.snaps;
   const IDB_BOOT_KEYS = ['autosave', 'snapshot_best'];
@@ -3299,6 +3299,63 @@
     const cnt = $('newsCount'); if (cnt) { cnt.hidden = un <= 0; cnt.textContent = un > 99 ? '99+' : String(un); }
     const lb = $('newsLabel'); if (lb) lb.textContent = un > 0 ? '新来信' : '乘客来信';
   }
+  /* ---------------- B 层：同帧合并 + ≥8x 静默降级 ---------------- */
+  const mailDigest = { lastAt: 0, silent: false, tickets: 0, mails: 0, resolved: 0, act: 0, sound: false };
+  function _digestText(d) {
+    const parts = [];
+    if (d.tickets) parts.push(d.tickets + ' 条乘客诉求');
+    if (d.mails) parts.push(d.mails + ' 条乘客来信');
+    if (d.resolved) parts.push(d.resolved + ' 条诉求已解决');
+    if (d.act) parts.push(d.act + ' 条处置受理');
+    if (!parts.length) return '';
+    return parts.join('、') + ' · 点右上角浮标处理';
+  }
+  function consumeSocialNotices(now) {
+    const mn = sim.consumeMailNotices ? sim.consumeMailNotices() : null;
+    const tkn = sim.consumeTicketNotices ? sim.consumeTicketNotices() : null;
+    const add = { tickets: 0, mails: 0, resolved: 0, act: 0, sound: false };
+    if (mn && mn.length) {
+      if (mn.some(m => m && (m.kind === 'complaint' || m.kind === 'event' || m.kind === 'news'))) add.sound = true;
+      for (const m of mn) add.mails += (m && m.summary) ? Math.max(1, m.count || 1) : 1;
+    }
+    if (tkn && tkn.length) {
+      if (tkn.some(t => t && (t.type === 'new' || t.summary))) add.sound = true;
+      for (const t of tkn) {
+        if (t && t.summary) add.tickets += Math.max(1, t.count || 1);
+        else if (t.type === 'new') add.tickets++;
+        else if (t.type === 'resolved') add.resolved++;
+        else if (t.type === 'act') add.act++;
+      }
+    }
+    const silent = sim.speed >= 8;
+    if (silent && !mailDigest.silent) mailDigest.lastAt = now; // 切入高倍速时重开 30 秒静默窗口
+    mailDigest.silent = silent;
+    const has = d => d.tickets + d.mails + d.resolved + d.act > 0;
+    if (has(add)) {
+      if (silent) {
+        mailDigest.tickets += add.tickets; mailDigest.mails += add.mails;
+        mailDigest.resolved += add.resolved; mailDigest.act += add.act;
+        mailDigest.sound = mailDigest.sound || add.sound;
+      } else {
+        // 低倍速：同帧合并为 1 条；切入低倍速时把此前静默累计一并放出
+        const total = {
+          tickets: add.tickets + mailDigest.tickets, mails: add.mails + mailDigest.mails,
+          resolved: add.resolved + mailDigest.resolved, act: add.act + mailDigest.act,
+        };
+        const sound = add.sound || mailDigest.sound;
+        mailDigest.tickets = mailDigest.mails = mailDigest.resolved = mailDigest.act = 0; mailDigest.sound = false;
+        mailDigest.lastAt = now;
+        const txt = _digestText(total);
+        if (txt) notify(txt, 3200, sound ? 'mail' : '');
+      }
+    }
+    if (silent && (now - mailDigest.lastAt) >= 30000 && has(mailDigest)) {
+      const txt = _digestText(mailDigest);
+      if (txt) notify('高倍速已合并 ' + txt, 3200, mailDigest.sound ? 'mail' : '');
+      mailDigest.tickets = mailDigest.mails = mailDigest.resolved = mailDigest.act = 0; mailDigest.sound = false;
+      mailDigest.lastAt = now;
+    }
+  }
   function updateHud(force) {
     const now = performance.now(); if (!force && now - lastHud < 120) return; lastHud = now;
     const m = sim.metrics();
@@ -3388,12 +3445,7 @@
       if (severe) notify(wnn[wnn.length - 1].text, 3200, 'event');
       syncLiveWeather(false);
     }
-    const mn = sim.consumeMailNotices ? sim.consumeMailNotices() : null;
-    if (mn && mn.length) { if (mn.some(m => m.kind === 'complaint' || m.kind === 'event' || m.kind === 'news')) AudioBox.sfx('mail'); }
-    const tkn = sim.consumeTicketNotices ? sim.consumeTicketNotices() : null;
-    if (tkn && tkn.length) for (const tn0 of tkn) {
-      if (tn0.type === 'new' || tn0.type === 'resolved' || tn0.type === 'act') notify(tn0.text, tn0.type === 'resolved' ? 3400 : 2800, tn0.type === 'new' ? 'mail' : 'task');
-    }
+    consumeSocialNotices(now);
     refreshSheetLive(now);
     updateHud();
     syncWeatherChip();
