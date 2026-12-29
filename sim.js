@@ -9,6 +9,7 @@
   const LINE = {}; D.LINES.forEach(l => { LINE[l.id] = l; });
   const DEF = D.STATIONS;
   const MODEL = {}; D.TRAINS.forEach(t => { MODEL[t.id] = t; });
+  const DEFAULT_MODEL_ID = (D.TRAINS && D.TRAINS[0] && D.TRAINS[0].id) || 'a6';
   const TASK = {}; D.TASKS.forEach(t => { TASK[t.id] = t; });
   const ELEVATED = {}; (D.ELEVATED_SEGS || []).forEach(id => { ELEVATED[id] = 1; });
   const SEGDEF = {};
@@ -152,7 +153,7 @@
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-29t';
+      this.build = '2026-12-29u';
       this.cityId = (D.CITY && D.CITY.id) || 'sz';
       this.cityName = (D.CITY && D.CITY.name) || '深圳';
       this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
@@ -1655,7 +1656,7 @@
       const fromIdx = Math.min(o.fromIdx, o.toIdx), toIdx = Math.max(o.fromIdx, o.toIdx);
       if (fromIdx === toIdx) return { ok: false, msg: '起终点不能相同' };
       for (let i = fromIdx; i < toIdx; i++) { const s = this.segs[o.lineId + ':' + i]; if (!s || !s.built || s.closed) return { ok: false, msg: '区间尚未铺通' }; }
-      const modelId = o.modelId || 'a6';
+      const modelId = o.modelId || DEFAULT_MODEL_ID;
       if (!this.modelUnlocked(modelId)) return { ok: false, msg: '车型未解锁' };
       const consist = o.consist === 'long' && MODEL[modelId].longOk ? 'long' : 'std';
       const price = this.trainPrice(modelId, consist);
@@ -1846,7 +1847,7 @@
         return { ok: true, route: this._mainRoute(lineId) || linked, created: false, msg: '已通车 · ' + L.name + ' 交路延伸至 ' + L.stations[a] + '—' + L.stations[b] };
       }
       const service = o.service === 'express' ? 'express' : 'local';
-      const res = this.createRoute({ lineId, fromIdx: run.a, toIdx: run.b, modelId: o.modelId || 'a6', consist: o.consist, headway: o.headway || 480, service });
+      const res = this.createRoute({ lineId, fromIdx: run.a, toIdx: run.b, modelId: o.modelId || DEFAULT_MODEL_ID, consist: o.consist, headway: o.headway || 480, service });
       if (res.ok) { res.created = true; res.msg = '已发车 · ' + L.name + ' ' + L.stations[run.a] + '—' + L.stations[run.b]; }
       return res;
     }
@@ -2512,7 +2513,7 @@
         if (!isFinite(a) || !isFinite(b)) continue;
         if (a > b) { const t = a; a = b; b = t; }
         if (a < 0 || b >= L.stations.length || b - a < 1) continue; // 索引越界：整条交路丢弃，不臆造区间
-        const modelId = validModels[r.modelId] ? r.modelId : 'a6';
+        const modelId = validModels[r.modelId] ? r.modelId : DEFAULT_MODEL_ID;
         let id = (typeof r.id === 'string' && r.id && !usedIds[r.id]) ? r.id : '';
         if (!id) { let k = routes.length + 1; do { id = 'R' + (k++); } while (usedIds[id]); }
         usedIds[id] = 1;

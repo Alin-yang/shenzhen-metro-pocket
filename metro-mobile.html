@@ -155,7 +155,7 @@ h1, h2, h3, h4, p { margin: 0; }
 .wx-sec b { font-size: 11px; color: #2f5a8f; }
 .wx-sec ul { margin: 5px 0 0; padding-left: 16px; }
 .wx-sec li, .wx-sec p { font-size: 11.5px; line-height: 1.55; color: #4a6078; margin: 3px 0; }
-.build-strip { position: absolute; top: 44px; left: 10px; right: 10px; display: flex; flex-wrap: wrap; gap: 6px; z-index: 7; pointer-events: none; }
+.build-strip { position: absolute; top: 54px; left: 10px; right: 10px; display: flex; flex-wrap: wrap; gap: 6px; z-index: 7; pointer-events: none; }
 .bchip { display: inline-flex; align-items: center; gap: 5px; background: rgba(255,255,255,.95); border: 1px solid rgba(243,154,30,.45); border-radius: 11px; padding: 5px 8px 7px; font-size: 10.5px; font-weight: 700; color: #4a4033; box-shadow: 0 3px 10px rgba(80,50,10,.1); position: relative; overflow: hidden; max-width: 100%; }
 .bchip .bdot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; }
 .bchip.open-link { pointer-events: auto; cursor: pointer; font-family: inherit; appearance: none; line-height: 1.2; border-color: rgba(18,160,104,.5); background: linear-gradient(180deg,#ffffff,#f0fbf6); color: #155c41; -webkit-tap-highlight-color: transparent; }
@@ -785,6 +785,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   const LINE = {}; D.LINES.forEach(l => { LINE[l.id] = l; });
   const DEF = D.STATIONS;
   const MODEL = {}; D.TRAINS.forEach(t => { MODEL[t.id] = t; });
+  const DEFAULT_MODEL_ID = (D.TRAINS && D.TRAINS[0] && D.TRAINS[0].id) || 'a6';
   const TASK = {}; D.TASKS.forEach(t => { TASK[t.id] = t; });
   const ELEVATED = {}; (D.ELEVATED_SEGS || []).forEach(id => { ELEVATED[id] = 1; });
   const SEGDEF = {};
@@ -928,7 +929,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-29t';
+      this.build = '2026-12-29u';
       this.cityId = (D.CITY && D.CITY.id) || 'sz';
       this.cityName = (D.CITY && D.CITY.name) || '深圳';
       this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
@@ -2431,7 +2432,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       const fromIdx = Math.min(o.fromIdx, o.toIdx), toIdx = Math.max(o.fromIdx, o.toIdx);
       if (fromIdx === toIdx) return { ok: false, msg: '起终点不能相同' };
       for (let i = fromIdx; i < toIdx; i++) { const s = this.segs[o.lineId + ':' + i]; if (!s || !s.built || s.closed) return { ok: false, msg: '区间尚未铺通' }; }
-      const modelId = o.modelId || 'a6';
+      const modelId = o.modelId || DEFAULT_MODEL_ID;
       if (!this.modelUnlocked(modelId)) return { ok: false, msg: '车型未解锁' };
       const consist = o.consist === 'long' && MODEL[modelId].longOk ? 'long' : 'std';
       const price = this.trainPrice(modelId, consist);
@@ -2622,7 +2623,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
         return { ok: true, route: this._mainRoute(lineId) || linked, created: false, msg: '已通车 · ' + L.name + ' 交路延伸至 ' + L.stations[a] + '—' + L.stations[b] };
       }
       const service = o.service === 'express' ? 'express' : 'local';
-      const res = this.createRoute({ lineId, fromIdx: run.a, toIdx: run.b, modelId: o.modelId || 'a6', consist: o.consist, headway: o.headway || 480, service });
+      const res = this.createRoute({ lineId, fromIdx: run.a, toIdx: run.b, modelId: o.modelId || DEFAULT_MODEL_ID, consist: o.consist, headway: o.headway || 480, service });
       if (res.ok) { res.created = true; res.msg = '已发车 · ' + L.name + ' ' + L.stations[run.a] + '—' + L.stations[run.b]; }
       return res;
     }
@@ -3288,7 +3289,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
         if (!isFinite(a) || !isFinite(b)) continue;
         if (a > b) { const t = a; a = b; b = t; }
         if (a < 0 || b >= L.stations.length || b - a < 1) continue; // 索引越界：整条交路丢弃，不臆造区间
-        const modelId = validModels[r.modelId] ? r.modelId : 'a6';
+        const modelId = validModels[r.modelId] ? r.modelId : DEFAULT_MODEL_ID;
         let id = (typeof r.id === 'string' && r.id && !usedIds[r.id]) ? r.id : '';
         if (!id) { let k = routes.length + 1; do { id = 'R' + (k++); } while (usedIds[id]); }
         usedIds[id] = 1;
@@ -3724,6 +3725,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     } catch (e) {}
     rebuildCityGeometry();
     ui.sheet = null; ui.selStation = D.CITY.startStation || D.LINES[0].stations[0];
+    resetCityUiState();
     renderCityBrand();
     _cityChipKey = '';
     _recoveryDone = false; _recoveryRunning = false;
@@ -4599,14 +4601,47 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     },
   };
 
+  /* ---------------- 城市默认车型 / 线路与界面状态 ---------------- */
+  // 每个城市的车型与线路 ID 不同（深圳 a6/L1、成都 cd6b/C1），界面默认值必须随城市数据包取，不能写死深圳车型
+  function cityDefaultModel() { const t = D.TRAINS || []; return (t[0] && t[0].id) || 'a6'; }
+  function cityDefaultLine() { const ls = D.LINES || []; return (ls[0] && ls[0].id) || 'L1'; }
+  function resetCityUiState() {
+    const dm = cityDefaultModel(), dl = cityDefaultLine();
+    ui.dispatch = { model: dm, consist: 'std', dir: null, hw: 480, service: 'local' };
+    ui.newLine = { lineId: null, fromIdx: 0, toIdx: 1, model: dm, consist: 'std', hw: 480, service: 'local' };
+    ui.shortturn = { lineId: dl, period: 'am', fromIdx: 0, toIdx: 1, stops: [], model: dm, consist: 'std', hw: 300, touched: false, dirty: false };
+    ui.modelTarget = 'dispatch'; ui.modelConsist = 'std'; ui.changeRouteId = null;
+    ui.buildGrade = 80; ui.segGrades = {};
+  }
+  // 残留的车型 / 线路若不属于当前城市或未解锁，静默回退到本城首个已解锁车型与可用线路，避免一键发车被「车型未解锁」卡住
+  function ensureCityUiModels() {
+    const dm = cityDefaultModel(), dl = cityDefaultLine();
+    const pick = id => {
+      if (sim.model(id) && sim.modelUnlocked(id)) return id;
+      const alt = (D.TRAINS || []).find(x => sim.modelUnlocked(x.id)) || D.TRAINS[0];
+      return alt ? alt.id : dm;
+    };
+    ['dispatch', 'newLine', 'shortturn'].forEach(k => {
+      const st = ui[k]; if (!st) return;
+      const nu = pick(st.model);
+      if (nu !== st.model) { st.model = nu; st.consist = 'std'; }
+    });
+    if (ui.shortturn && (!ui.shortturn.lineId || !D.LINES.some(l => l.id === ui.shortturn.lineId))) {
+      ui.shortturn.lineId = dl; ui.shortturn.fromIdx = 0; ui.shortturn.toIdx = 1; ui.shortturn.stops = []; ui.shortturn.touched = false;
+    }
+    if (ui.newLine && ui.newLine.lineId && !D.LINES.some(l => l.id === ui.newLine.lineId)) {
+      ui.newLine.lineId = null; ui.newLine.fromIdx = 0; ui.newLine.toIdx = 1;
+    }
+  }
+
   /* ---------------- 状态 ---------------- */
   const ui = {
     sheet: null, args: {}, selStation: '',
-    dispatch: { model: 'a6', consist: 'std', dir: null, hw: 480, service: 'local' },
+    dispatch: { model: cityDefaultModel(), consist: 'std', dir: null, hw: 480, service: 'local' },
     buildGrade: 80, segGrades: {}, modelTarget: 'dispatch', modelConsist: 'std', changeRouteId: null, mailFilter: 'all',
     autoOpen: false, autoArmed: false,
-    newLine: { lineId: null, fromIdx: 0, toIdx: 1, model: 'a6', consist: 'std', hw: 480, service: 'local' },
-    shortturn: { lineId: 'L1', period: 'am', fromIdx: 0, toIdx: 1, stops: [], model: 'a6', consist: 'std', hw: 300, touched: false, dirty: false },
+    newLine: { lineId: null, fromIdx: 0, toIdx: 1, model: cityDefaultModel(), consist: 'std', hw: 480, service: 'local' },
+    shortturn: { lineId: cityDefaultLine(), period: 'am', fromIdx: 0, toIdx: 1, stops: [], model: cityDefaultModel(), consist: 'std', hw: 300, touched: false, dirty: false },
     stationsQuery: '', stationsFilter: 'all', stBuiltSort: 'urgency', stUnbuiltShown: 24, stBuiltShown: 40, locateName: '', locateUntil: 0, settingsTracksOpen: false, importText: '', importConfirm: '', reportShown: false, report: null,
   };
 
@@ -5600,6 +5635,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   }
   let OPEN_HITS = [], ST_HITS = [];
   function autoOpenRoute(routeId, station, kind, fromIdx, toIdx, lineId) {
+    ensureCityUiModels();
     const dm = ui.dispatch;
     let res;
     if (lineId) res = sim.openLineStation(lineId, station, { modelId: dm.model, consist: dm.consist, headway: dm.hw });
@@ -5692,6 +5728,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   }
   function renderSheet() {
     if (!ui.sheet) return;
+    ensureCityUiModels();
     let title = sheetTitles[ui.sheet] || '';
     let body = '';
     switch (ui.sheet) {
@@ -6268,7 +6305,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   function renderModels() {
     const target = ui.modelTarget;
     const std = ui.modelConsist;
-    const mNow = target === 'dispatch' ? ui.dispatch.model : target === 'newline' ? ui.newLine.model : (sim.route(ui.changeRouteId) || {}).modelId || 'a6';
+    const mNow = target === 'dispatch' ? ui.dispatch.model : target === 'newline' ? ui.newLine.model : (sim.route(ui.changeRouteId) || {}).modelId || cityDefaultModel();
     let h = '<div class="sheet-sub">点击车型选择 · 上方可切换编组</div>';
     h += '<div class="consist-row"><button class="consist ' + (std === 'std' ? 'on' : '') + '" data-act="pick-consist" data-id="std"><b>标准编组</b><small>按车型原编组（6 节 / 8 节）</small></button>' +
       '<button class="consist ' + (std === 'long' ? 'on' : '') + '" data-act="pick-consist" data-id="long"><b>长编组</b><small>6 节加长至 8 节 · 定员与车价 ×1.33</small></button></div>';

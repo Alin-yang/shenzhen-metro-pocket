@@ -109,6 +109,7 @@
     } catch (e) {}
     rebuildCityGeometry();
     ui.sheet = null; ui.selStation = D.CITY.startStation || D.LINES[0].stations[0];
+    resetCityUiState();
     renderCityBrand();
     _cityChipKey = '';
     _recoveryDone = false; _recoveryRunning = false;
@@ -984,14 +985,47 @@
     },
   };
 
+  /* ---------------- 城市默认车型 / 线路与界面状态 ---------------- */
+  // 每个城市的车型与线路 ID 不同（深圳 a6/L1、成都 cd6b/C1），界面默认值必须随城市数据包取，不能写死深圳车型
+  function cityDefaultModel() { const t = D.TRAINS || []; return (t[0] && t[0].id) || 'a6'; }
+  function cityDefaultLine() { const ls = D.LINES || []; return (ls[0] && ls[0].id) || 'L1'; }
+  function resetCityUiState() {
+    const dm = cityDefaultModel(), dl = cityDefaultLine();
+    ui.dispatch = { model: dm, consist: 'std', dir: null, hw: 480, service: 'local' };
+    ui.newLine = { lineId: null, fromIdx: 0, toIdx: 1, model: dm, consist: 'std', hw: 480, service: 'local' };
+    ui.shortturn = { lineId: dl, period: 'am', fromIdx: 0, toIdx: 1, stops: [], model: dm, consist: 'std', hw: 300, touched: false, dirty: false };
+    ui.modelTarget = 'dispatch'; ui.modelConsist = 'std'; ui.changeRouteId = null;
+    ui.buildGrade = 80; ui.segGrades = {};
+  }
+  // 残留的车型 / 线路若不属于当前城市或未解锁，静默回退到本城首个已解锁车型与可用线路，避免一键发车被「车型未解锁」卡住
+  function ensureCityUiModels() {
+    const dm = cityDefaultModel(), dl = cityDefaultLine();
+    const pick = id => {
+      if (sim.model(id) && sim.modelUnlocked(id)) return id;
+      const alt = (D.TRAINS || []).find(x => sim.modelUnlocked(x.id)) || D.TRAINS[0];
+      return alt ? alt.id : dm;
+    };
+    ['dispatch', 'newLine', 'shortturn'].forEach(k => {
+      const st = ui[k]; if (!st) return;
+      const nu = pick(st.model);
+      if (nu !== st.model) { st.model = nu; st.consist = 'std'; }
+    });
+    if (ui.shortturn && (!ui.shortturn.lineId || !D.LINES.some(l => l.id === ui.shortturn.lineId))) {
+      ui.shortturn.lineId = dl; ui.shortturn.fromIdx = 0; ui.shortturn.toIdx = 1; ui.shortturn.stops = []; ui.shortturn.touched = false;
+    }
+    if (ui.newLine && ui.newLine.lineId && !D.LINES.some(l => l.id === ui.newLine.lineId)) {
+      ui.newLine.lineId = null; ui.newLine.fromIdx = 0; ui.newLine.toIdx = 1;
+    }
+  }
+
   /* ---------------- 状态 ---------------- */
   const ui = {
     sheet: null, args: {}, selStation: '',
-    dispatch: { model: 'a6', consist: 'std', dir: null, hw: 480, service: 'local' },
+    dispatch: { model: cityDefaultModel(), consist: 'std', dir: null, hw: 480, service: 'local' },
     buildGrade: 80, segGrades: {}, modelTarget: 'dispatch', modelConsist: 'std', changeRouteId: null, mailFilter: 'all',
     autoOpen: false, autoArmed: false,
-    newLine: { lineId: null, fromIdx: 0, toIdx: 1, model: 'a6', consist: 'std', hw: 480, service: 'local' },
-    shortturn: { lineId: 'L1', period: 'am', fromIdx: 0, toIdx: 1, stops: [], model: 'a6', consist: 'std', hw: 300, touched: false, dirty: false },
+    newLine: { lineId: null, fromIdx: 0, toIdx: 1, model: cityDefaultModel(), consist: 'std', hw: 480, service: 'local' },
+    shortturn: { lineId: cityDefaultLine(), period: 'am', fromIdx: 0, toIdx: 1, stops: [], model: cityDefaultModel(), consist: 'std', hw: 300, touched: false, dirty: false },
     stationsQuery: '', stationsFilter: 'all', stBuiltSort: 'urgency', stUnbuiltShown: 24, stBuiltShown: 40, locateName: '', locateUntil: 0, settingsTracksOpen: false, importText: '', importConfirm: '', reportShown: false, report: null,
   };
 
@@ -1985,6 +2019,7 @@
   }
   let OPEN_HITS = [], ST_HITS = [];
   function autoOpenRoute(routeId, station, kind, fromIdx, toIdx, lineId) {
+    ensureCityUiModels();
     const dm = ui.dispatch;
     let res;
     if (lineId) res = sim.openLineStation(lineId, station, { modelId: dm.model, consist: dm.consist, headway: dm.hw });
@@ -2077,6 +2112,7 @@
   }
   function renderSheet() {
     if (!ui.sheet) return;
+    ensureCityUiModels();
     let title = sheetTitles[ui.sheet] || '';
     let body = '';
     switch (ui.sheet) {
@@ -2653,7 +2689,7 @@
   function renderModels() {
     const target = ui.modelTarget;
     const std = ui.modelConsist;
-    const mNow = target === 'dispatch' ? ui.dispatch.model : target === 'newline' ? ui.newLine.model : (sim.route(ui.changeRouteId) || {}).modelId || 'a6';
+    const mNow = target === 'dispatch' ? ui.dispatch.model : target === 'newline' ? ui.newLine.model : (sim.route(ui.changeRouteId) || {}).modelId || cityDefaultModel();
     let h = '<div class="sheet-sub">点击车型选择 · 上方可切换编组</div>';
     h += '<div class="consist-row"><button class="consist ' + (std === 'std' ? 'on' : '') + '" data-act="pick-consist" data-id="std"><b>标准编组</b><small>按车型原编组（6 节 / 8 节）</small></button>' +
       '<button class="consist ' + (std === 'long' ? 'on' : '') + '" data-act="pick-consist" data-id="long"><b>长编组</b><small>6 节加长至 8 节 · 定员与车价 ×1.33</small></button></div>';
