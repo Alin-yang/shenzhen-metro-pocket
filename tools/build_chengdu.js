@@ -36,8 +36,23 @@ const ALIAS = {
   '天府站(仅换乘)': '天府站',
   '成都西': '成都西站',
   '中医大·省医院': '中医大省医院',
+  '九眼桥站': '九眼桥',
   '省体育馆': '省体育馆',
 };
+// OSM 未收录的站：采用维基百科条目坐标（WGS-84），避免用相邻站线性插值导致线路越界
+const EXTRA_ST = {
+  '明蜀王陵': [30.648347, 104.196428],
+  '西河': [30.647461, 104.220498],
+  '白仁店': [30.74343056, 104.09053889],
+  '资阳临空': [30.17549, 104.58284],
+  '幸福大道': [30.12966, 104.61932],
+  '苌弘广场': [30.11188, 104.64822],
+  '宝台': [30.11669, 104.67135],
+  '资阳北': [30.12857778, 104.68080556],
+};
+// 应用 OSM 站名别名与维基补录坐标
+for (const k in ALIAS) { const to = ALIAS[k]; if (OSM_ST[k] && !OSM_ST[to]) OSM_ST[to] = OSM_ST[k].slice(); }
+for (const k in EXTRA_ST) { if (!OSM_ST[k]) OSM_ST[k] = EXTRA_ST[k].slice(); }
 
 // 站点功能标定：真实城区职住与枢纽分布
 const HUBS = new Set(['天府广场', '春熙路', '火车北站', '火车南站', '成都东客站', '成都西站', '犀浦', '太平园', '金融城', '孵化园', '西博城', '天府站', '福田', '双流机场1航站楼', '双流机场2航站楼', '双流机场2航站楼东', '天府机场1号2号航站楼', '天府机场北', '韦家碾', '中医大省医院', '春熙路', '火车南站', '省体育馆', '骡马市', '高升桥', '倪家桥', '桐梓林', '金石路', '东大路', '建设北路', '二仙桥', '人民北路', '春熙路']);
@@ -156,6 +171,44 @@ function atArc(chain, cum, target) {
 const OSM_LINE = {};
 for (const f of OSM.lines.features) OSM_LINE[f.properties.line_ref] = f.geometry.coordinates;
 
+// ---------- 逐段几何：OSM 线路数据含上下行重复轨道，全局拼链会往返或投影塌缩；
+// 改为对每段站点对在所有 way 中选最优切片，无法匹配的段回退两站直线，保证无空段、无跨站跳跃 ----------
+function prepWay(w) {
+  const cum = [0];
+  for (let i = 1; i < w.length; i++) cum.push(cum[i - 1] + hav(w[i - 1], w[i]));
+  return { w, cum };
+}
+function projWay(P, pt) { // pt = [lng, lat]
+  let best = { d: 1e18, arc: 0 };
+  const kx = Math.cos(pt[1] * Math.PI / 180) * 111320, ky = 110540, w = P.w;
+  for (let i = 0; i + 1 < w.length; i++) {
+    const a = w[i], b = w[i + 1];
+    const ax = (a[0] - pt[0]) * kx, ay = (a[1] - pt[1]) * ky;
+    const bx = (b[0] - pt[0]) * kx, by = (b[1] - pt[1]) * ky;
+    const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
+    let t = L2 > 0 ? -(ax * dx + ay * dy) / L2 : 0; t = Math.max(0, Math.min(1, t));
+    const d = Math.hypot(ax + dx * t, ay + dy * t);
+    if (d < best.d) best = { d, arc: P.cum[i] + (P.cum[i + 1] - P.cum[i]) * t };
+  }
+  return best;
+}
+function sliceWay(P, a0, a1) {
+  const w = P.w, cum = P.cum;
+  const at = s => {
+    for (let i = 1; i < w.length; i++) {
+      if (cum[i] >= s) { const t = (s - cum[i - 1]) / Math.max(1e-9, cum[i] - cum[i - 1]); return [w[i - 1][0] + (w[i][0] - w[i - 1][0]) * t, w[i - 1][1] + (w[i][1] - w[i - 1][1]) * t]; }
+    }
+    return w[w.length - 1].slice();
+  };
+  const flip = a1 < a0, lo = Math.min(a0, a1), hi = Math.max(a0, a1);
+  const pts = [at(lo)];
+  for (let i = 0; i < w.length; i++) if (cum[i] > lo + 1 && cum[i] < hi - 1) pts.push([w[i][0], w[i][1]]);
+  pts.push(at(hi));
+  if (flip) pts.reverse();
+  const out = []; pts.forEach(p => out.push(p[0], p[1])); return out;
+}
+function polyLen(g) { let l = 0; for (let k = 2; k < g.length; k += 2) l += hav([g[k - 2], g[k - 1]], [g[k], g[k + 1]]); return l; }
+
 const lines = [];
 const stations = {};
 const elevated = [];
@@ -180,31 +233,41 @@ for (const def of OFFICIAL) {
   const sum = segKm.reduce((a, b) => a + b, 0);
   segKm[segKm.length - 1] = round2(segKm[segKm.length - 1] + def.km - sum);
 
-  // OSM 真实轨道几何切分
-  let geo = [];
-  const ways = OSM_LINE[def.no] || OSM_LINE[String(def.no)];
-  if (ways && ways.length) {
-    const { chain, gaps } = buildChain(ways);
-    const cum = cumArc(chain);
-    if (chain.length > 10) {
-      const arcs = []; let last = -1;
-      for (const c of coords) {
-        const p = project(chain, cum, c, Math.max(0, last));
-        arcs.push(p.arc); last = p.arc;
-      }
-      let mono = true;
-      for (let i = 1; i < arcs.length; i++) if (arcs[i] < arcs[i - 1] - 500) mono = false;
-      if (mono) {
-        for (let i = 1; i < arcs.length; i++) geo.push(flatSlice(chain, cum, arcs[i - 1], arcs[i]));
-        console.log('  ' + def.name + ' OSM 几何切段 ' + geo.length + '（缺口 ' + gaps + '）');
-      } else {
-        console.log('  ' + def.name + ' 站序投影非单调，回退直线插值');
+  // 逐段匹配 OSM 轨道几何切片（不达标段回退两站直线）
+  const geo = []; let geoOk = 0, geoLine = 0;
+  const rawWays = (OSM_LINE[def.no] || OSM_LINE[String(def.no)] || []).filter(w => w && w.length >= 2);
+  const PW = rawWays.map(prepWay);
+  for (let i = 0; i + 1 < names.length; i++) {
+    const A = [coords[i][1], coords[i][0]], B = [coords[i + 1][1], coords[i + 1][0]]; // [lng, lat]
+    const straight = hav(A, B);
+    const official = segKm[i] * 1000;
+    let best = null;
+    for (const P of PW) {
+      const pa = projWay(P, A), pb = projWay(P, B);
+      const e = pa.d + pb.d;
+      if (e > 500) continue;
+      const run = Math.abs(pb.arc - pa.arc);
+      if (run < 30) continue;
+      const loLim = Math.min(straight * 0.55, official * 0.55) - 80;
+      const hiLim = Math.max(straight * 2.4, official * 2.2) + 300;
+      if (run < loLim || run > hiLim) continue;
+      const score = e + Math.abs(run - Math.max(straight, official * 0.8)) * 0.5;
+      if (!best || score < best.score) best = { score, P, pa, pb, run };
+    }
+    let g = null;
+    if (best) {
+      g = sliceWay(best.P, best.pa.arc, best.pb.arc);
+      if (g.length >= 4) {
+        g[0] = A[0]; g[1] = A[1];
+        g[g.length - 2] = B[0]; g[g.length - 1] = B[1];
+        const L = polyLen(g);
+        if (L < Math.min(straight * 0.45, official * 0.45) || L > Math.max(straight * 2.6, official * 2.4) + 400) g = null;
       }
     }
+    if (!g) { g = [A[0], A[1], B[0], B[1]]; geoLine++; } else geoOk++;
+    geo.push(g);
   }
-  if (geo.length !== segKm.length) {
-    geo = coords.slice(0, -1).map((c, i) => [c[1], c[0], coords[i + 1][1], coords[i + 1][0]]);
-  }
+  console.log('  ' + def.name + ' 几何切段 ' + geo.length + '（OSM ' + geoOk + ' 段 · 直线回退 ' + geoLine + ' 段）');
   for (let i = 0; i < segKm.length; i++) {
     if (ELEVATED_NAMES.has(names[i]) && ELEVATED_NAMES.has(names[i + 1])) elevated.push(def.id + ':' + i);
   }
