@@ -75,7 +75,7 @@
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-29c';
+      this.build = '2026-12-29d';
       this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
@@ -123,6 +123,7 @@
       this.settings = { dailyReport: true, oldPlayer: false, muted: false, waitBadge: true, mapBase: 'road', tracks: [true, false, false, false, false, false], musicTrack: 0 };
       this.lastReport = null; this._satT = -1;
       this._builtList = []; this._builtKm = 0; this._building = new Set(); this._shareHour = -1;
+      this.buildDir = { L1: 1 };
       this._buildDone('L1:0', true);
       this.stations['罗湖'].built = true; this.stations['国贸'].built = true;
       this.tasks.current = D.TASKS[0].id;
@@ -418,12 +419,115 @@
 
     /* ---------------- 建设 ---------------- */
     seg(id) { return this.segs[id]; }
+    // 某条线当前在建的区间（同一条线同一时刻只允许 1 段在建，严格逐站依次推进）
+    lineBuildingSeg(lineId) {
+      for (const id in this.segs) { const sg = this.segs[id]; if (sg.line === lineId && sg.building) return sg; }
+      return null;
+    }
+    setBuildDir(lineId, dir) {
+      dir = Number(dir) === -1 ? -1 : 1;
+      if (!LINE[lineId]) return { ok: false, msg: '线路不存在' };
+      this.buildDir = this.buildDir || {};
+      this.buildDir[lineId] = dir;
+      return { ok: true, dir };
+    }
+    // 默认推进方向：优先沿用存档/已选方向；新线优先朝当前任务未铺段方向延伸，否则往站序增大方向
+    _defaultBuildDir(lineId) {
+      if (this.buildDir && (this.buildDir[lineId] === 1 || this.buildDir[lineId] === -1)) return this.buildDir[lineId];
+      const L = LINE[lineId]; let dir = 1;
+      const curT = (this.tasks && this.tasks.current) ? TASK[this.tasks.current] : null;
+      let t = (curT && curT.segs.some(id => SEGDEF[id] && SEGDEF[id].line === lineId && this.segs[id] && !this.segs[id].built)) ? curT
+        : D.TASKS.find(tt => tt.segs.some(id => SEGDEF[id] && SEGDEF[id].line === lineId && this.segs[id] && !this.segs[id].built));
+      if (t) {
+        let sum = 0, cnt = 0;
+        for (const id of t.segs) { const d = SEGDEF[id]; if (d && d.line === lineId && this.segs[id] && !this.segs[id].built) { sum += d.i + 0.5; cnt++; } }
+        if (cnt) {
+          const center = sum / cnt;
+          // 找距任务目标最近的已建换乘站作为锚点
+          let bestAnchor = -1, bestDist = 1e9;
+          for (let i = 0; i < L.stations.length; i++) {
+            if (!this.stations[L.stations[i]].built) continue;
+            const dist = Math.abs(i - center);
+            if (dist < bestDist) { bestDist = dist; bestAnchor = i; }
+          }
+          if (bestAnchor >= 0) { if (center > bestAnchor + 0.1) dir = 1; else if (center < bestAnchor - 0.1) dir = -1; }
+        }
+      }
+      return dir; // 纯函数不写盘：避免只读预览把未开工线路的方向提前固化
+    }
+    // 计算某条线在当前方向下的唯一「下一站」候选（不同线可并行，同一条线绝不同时放出两段）
+    _nextBuildForLine(lineId, dir) {
+      const L = LINE[lineId]; if (!L) return null;
+      if (this.lineBuildingSeg(lineId)) return null; // 本线有在建段：完工后再开放下一站
+      if (!this._builtRuns) return null;
+      const n = L.stations.length;
+      const runs = this._builtRuns(lineId); // [{a,b}] 站序号连续已铺通区间
+      const dirs = dir === -1 ? [-1, 1] : [1, -1];
+      for (const dd of dirs) {
+        let found = null;
+        if (runs.length) {
+          if (dd === 1) {
+            const run = runs[runs.length - 1]; let k = run.b;
+            while (k < n - 1 && this.segs[lineId + ':' + k] && this.segs[lineId + ':' + k].built) k++;
+            if (k >= 0 && k < n - 1) {
+              const sg = this.segs[lineId + ':' + k];
+              if (sg && !sg.built && !sg.building && !sg.closed) found = { seg: sg, dir: 1, anchorIdx: k, nextIdx: k + 1 };
+            }
+          } else {
+            const run = runs[0]; let k = run.a - 1;
+            while (k >= 0 && this.segs[lineId + ':' + k] && this.segs[lineId + ':' + k].built) k--;
+            if (k >= 0 && k < n - 1) {
+              const sg = this.segs[lineId + ':' + k];
+              if (sg && !sg.built && !sg.building && !sg.closed) found = { seg: sg, dir: -1, anchorIdx: k + 1, nextIdx: k };
+            }
+          }
+        } else {
+          // 本线尚未铺通任何轨道（但可能有换乘站已由其他线建好）：从已建站向指定方向引出第 1 段
+          let bestScore = 1e18;
+          for (let k = 0; k < n - 1; k++) {
+            const sg = this.segs[lineId + ':' + k];
+            if (!sg || sg.built || sg.building || sg.closed) continue;
+            const anchorIdx = dd === 1 ? k : k + 1, nextIdx = dd === 1 ? k + 1 : k;
+            if (!this.stations[L.stations[anchorIdx]].built) continue;
+            // 优先新建未建站，其次靠近线路任务目标
+            let score = this.stations[L.stations[nextIdx]].built ? 1000 : 0;
+            score += Math.abs(nextIdx - (dd === 1 ? n : 0)) * 0.001 + k * 0.0001;
+            if (score < bestScore) { bestScore = score; found = { seg: sg, dir: dd, anchorIdx, nextIdx }; }
+          }
+        }
+        if (found) return found; // 当前方向已到终点时，自动回退到另一端反向延伸
+      }
+      return null;
+    }
+    // 建设面板与引擎共用的单线建设状态
+    buildLineInfo(lineId) {
+      const L = LINE[lineId]; if (!L) return null;
+      this.buildDir = this.buildDir || {};
+      const dir = this._defaultBuildDir(lineId);
+      const info = this._nextBuildForLine(lineId, dir);
+      if (info && this.buildDir[lineId] === 1 || info && this.buildDir[lineId] === -1) {
+        if (this.buildDir[lineId] !== info.dir) this.buildDir[lineId] = info.dir; // 已开工线路到终点自动折返时同步标记
+      }
+      const effDir = info ? info.dir : (this.buildDir[lineId] || dir);
+      const t0 = L.stations[0], t1 = L.stations[L.stations.length - 1];
+      return {
+        lineId, lineName: L.name, dir: effDir, busy: !!this.lineBuildingSeg(lineId), building: this.lineBuildingSeg(lineId),
+        seg: info ? info.seg : null, anchorName: info ? L.stations[info.anchorIdx] : null, nextName: info ? L.stations[info.nextIdx] : null,
+        dirLabel: effDir === -1 ? ('往 ' + t0 + ' 方向') : ('往 ' + t1 + ' 方向'),
+        term0: t0, term1: t1,
+        taskHint: this._lineTaskHint(lineId),
+      };
+    }
+    _lineTaskHint(lineId) {
+      const curT = (this.tasks && this.tasks.current) ? TASK[this.tasks.current] : null;
+      const t = (curT && curT.segs.some(id => SEGDEF[id] && SEGDEF[id].line === lineId && this.segs[id] && !this.segs[id].built)) ? curT : null;
+      return t ? { id: t.id, name: t.name, desc: t.desc } : null;
+    }
     buildableSegs() {
       const out = [];
-      for (const id in SEGDEF) {
-        const s = this.segs[id]; if (s.built || s.building) continue;
-        if (!this.stations[s.a].built && !this.stations[s.b].built) continue;
-        out.push(s);
+      for (const lid of LINELIST) {
+        const info = this.buildLineInfo(lid);
+        if (info && info.seg) out.push(info.seg);
       }
       return out;
     }
@@ -436,12 +540,28 @@
       const s = this.segs[segId]; if (!s || s.built || s.building) return { ok: false, msg: '该区间已建成或在建' };
       const L = LINE[s.line]; grade = grade || L.vmax;
       if (this.gradesForLine(s.line).indexOf(grade) < 0) grade = L.vmax;
-      if (!this.stations[s.a].built && !this.stations[s.b].built) return { ok: false, msg: '需从已通车车站向相邻车站延伸' };
+      if (!this.stations[s.a].built && !this.stations[s.b].built) return { ok: false, msg: '需从已铺通区间向相邻车站逐站延伸' };
+      const busy = this.lineBuildingSeg(s.line);
+      if (busy) return { ok: false, msg: L.name + ' 正在施工「' + busy.a + '—' + busy.b + '」，同一条线按顺序一站接一站建设，完工后即可开工下一站' };
+      // 校验目标区间是否为本线当前方向（或反向换向后）的唯一下一站，杜绝跳站或从孤立换乘站同时分叉
+      this.buildDir = this.buildDir || {};
+      this._defaultBuildDir(s.line);
+      let info = this._nextBuildForLine(s.line, this.buildDir[s.line]);
+      if (!info || info.seg.id !== segId) {
+        const otherDir = this.buildDir[s.line] === 1 ? -1 : 1;
+        const alt = this._nextBuildForLine(s.line, otherDir);
+        if (alt && alt.seg.id === segId) { info = alt; this.buildDir[s.line] = alt.dir; }
+      }
+      if (!info || info.seg.id !== segId) {
+        const cur = this._nextBuildForLine(s.line, this.buildDir[s.line]);
+        return { ok: false, msg: cur ? ('需依次逐站建设：本线下一段为「' + cur.seg.a + '—' + cur.seg.b + '」（可点换向调整延伸方向）') : '本线当前方向已无可延伸区间，请换向延伸另一端' };
+      }
+      this.buildDir[s.line] = info.dir;
       const cost = this.buildCost(segId, grade);
       if (this.cash < cost) return { ok: false, msg: '资金不足' };
       this.cash -= cost; this.today.invest += cost;
       s.building = true; s.progress = 0; s.grade = grade; s.buildDur = s.km / P.buildKmPerDay * 86400; if (!this._building) this._building = new Set(); this._building.add(segId);
-      return { ok: true, cost, msg: '已开工 ' + L.name + ' ' + s.a + '—' + s.b };
+      return { ok: true, cost, msg: '已开工 ' + L.name + ' ' + s.a + '—' + s.b + '（' + (info.dir === -1 ? '往 ' + L.stations[0] : '往 ' + L.stations[L.stations.length - 1]) + ' 方向）' };
     }
     _buildDone(segId, silent) {
       const s = this.segs[segId]; if (!s) return;
@@ -1334,7 +1454,7 @@
           routes: this.routes.map(r => ({ id: r.id, lineId: r.lineId, fromIdx: r.fromIdx, toIdx: r.toIdx, modelId: r.modelId, consist: r.consist, headway: r.headway, service: r.service, customStops: r.customStops, runWindow: r.runWindow, first: r.first, last: r.last, trains: r.trains, departCount: r.departCount, lateCount: r.lateCount, lastDepart: r.lastDepart, boarded: r.boarded, rev: r.rev, createdDay: r.createdDay, benchmark: r.benchmark })),
           trains: this.trains.map(t => ({ id: t.id, routeId: t.routeId, modelId: t.modelId, consist: t.consist, capacity: t.capacity, cur: t.cur, toIdx: t.toIdx, dir: t.dir, state: t.state, timer: t.timer, progress: t.progress, segId: t.segId, runTime: t.runTime, onboard: t.onboard, load: t.load })),
           stations: st, segs: sg, tasks: this.tasks, today: this.today, history: this.history,
-          cumulative: this.cumulative, counters: this.counters, settings: this.settings, hourly: this.hourly, yearStats: this.yearStats,
+          cumulative: this.cumulative, counters: this.counters, settings: this.settings, hourly: this.hourly, yearStats: this.yearStats, buildDir: this.buildDir || {},
         },
       });
     }
@@ -1494,6 +1614,10 @@
         mapBase: (sv2.mapBase === 'std' || sv2.mapBase === 'sat' || sv2.mapBase === 'road') ? sv2.mapBase : 'road', tracks, musicTrack: Math.min(4, Math.max(0, int(sv2.musicTrack, 0))),
       };
 
+      this.buildDir = {};
+      if (s.buildDir && typeof s.buildDir === 'object') {
+        for (const lid in LINE) { if (s.buildDir[lid] === 1 || s.buildDir[lid] === -1) this.buildDir[lid] = s.buildDir[lid]; }
+      }
       this.lastReport = null; this._satT = -1; this._shareHour = -1;
       this._rebuildCaches();
       this.recomputeNetwork();

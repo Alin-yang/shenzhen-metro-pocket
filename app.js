@@ -1410,39 +1410,53 @@
   }
 
   function renderBuild() {
-    let h = '<div class="sheet-sub">资金 ' + money(sim.cash) + ' · 累计建设投入 ' + money(totalInvest()) + ' · 由已通车车站向相邻车站延伸</div><div class="card hl" style="margin-bottom:8px"><div class="meta" style="margin:0">铺通任意 1 个相邻区间即可发车，无需整条线路全部铺完。完工后地图与顶部会出现「发车 / 通车」气泡，点击后本线主交路会一次性延长至所有已铺通车站（不是两站短途接驳）。</div></div>';
-    h += '<div class="sec">建设制式</div><div class="foot-note" style="margin-top:0">每条区间按本线可选制式单独选择：制式越高区间运行越快、造价越高。80 级适用于全部线路；100 / 120 级仅 11 / 13 / 14 / 20 号快线可选，其余线路设计时速 80 km/h，只能按 80 级建设。</div>';
-    const list = sim.buildableSegs();
-    h += '<div class="sec">可开工 ' + list.length + ' 段</div>';
-    if (!list.length) h += '<div class="empty">暂无可开工区间：先延伸已通车线路，或等待在建区间完工</div>';
-    for (const s of list.slice(0, 60)) {
-      const L = sim.line(s.line); const grades = sim.gradesForLine(s.line);
+    let h = '<div class="sheet-sub">资金 ' + money(sim.cash) + ' · 累计建设投入 ' + money(totalInvest()) + '</div>' +
+      '<div class="card hl" style="margin-bottom:8px"><div class="meta" style="margin:0">按真实铺轨逻辑<b>一个站接一个站依次建设</b>：同一条线每次只推进 1 个区间，完工后才开放下一站，不会从同一座换乘站同时向两侧分叉或跳站。想换方向点「往 XX 方向」即可；不同线路之间可以同时开工。铺通任意 1 段即可点「发车 / 通车」接入本线主交路，无需整线铺完。</div></div>';
+    const infos = [];
+    for (const L of D.LINES) { const info = sim.buildLineInfo(L.id); if (info && (info.seg || info.busy)) infos.push(info); }
+    const ready = infos.filter(x => x.seg);
+    const building = [];
+    for (const id in sim.segs) { const s = sim.segs[id]; if (s.building) building.push(s); }
+    building.sort((a, b) => a.line.localeCompare(b.line) || a.id.localeCompare(b.id));
+
+    h += '<div class="sec">可开工 ' + ready.length + ' 段 <span style="font-weight:400;font-size:11px;color:#718096">（每条线 1 站，依次推进）</span></div>';
+    if (!ready.length) {
+      h += '<div class="empty">' + (building.length ? '在建区间完工后自动开放下一站，也可在下方换向规划' : '暂无可开工区间：请先通车既有车站或等待在建完工') + '</div>';
+    }
+    for (const info of ready) {
+      const s = info.seg; const L = sim.line(s.line); const grades = sim.gradesForLine(s.line);
       const picked = ui.segGrades[s.id]; const g = grades.indexOf(picked) >= 0 ? picked : L.vmax;
       const cost = sim.buildCost(s.id, g); const days = (s.km / P.buildKmPerDay).toFixed(2);
-      const can = sim.cash >= cost; const nb = sim.stations[s.a].built ? s.b : s.a;
+      const can = sim.cash >= cost;
+      const nextBuilt = sim.stations[info.nextName].built;
       let gradeRow = '';
       if (grades.length > 1) {
         gradeRow = '<div class="grade-row" style="margin-top:6px">' + grades.map(gg => '<button class="chip sm ' + (gg === g ? 'on' : '') + '" data-act="seg-grade" data-id="' + s.id + '" data-g="' + gg + '">' + gg + ' 级 · ' + money(sim.buildCost(s.id, gg)) + '</button>').join('') + '</div>' +
-          '<div class="meta">按 ' + g + ' km/h 建设 · 工期 ' + days + ' 天（本线可选 ' + grades.join('/') + ' 级）</div>';
+          '<div class="meta">按 ' + g + ' km/h 建设 · 工期 ' + days + ' 天</div>';
       } else {
-        gradeRow = '<div class="meta">本线限速 ' + L.vmax + ' km/h，按 ' + g + ' 级建设' + (L.vmax > 80 ? '（支持 ' + grades.join('/') + ' 级）' : '') + ' · 工期 ' + days + ' 天</div>';
+        gradeRow = '<div class="meta">本线限速 ' + L.vmax + ' km/h，按 ' + g + ' 级建设 · 工期 ' + days + ' 天</div>';
       }
-      h += '<div class="card"><div class="seg-card"><div style="flex:1;min-width:0"><div class="seg-name">' + lineTag(s.line) + ' ' + esc(s.a) + '—' + esc(s.b) + ' <span class="pill">' + g + ' 级</span></div>' +
-        '<div class="meta">' + s.km.toFixed(2) + ' km · 新建 ' + esc(nb) + ' 站</div>' + gradeRow +
-        '<div class="meta">开工 <b style="color:#d88600">' + money(cost) + '</b></div></div>' +
+      const dirChips = '<div class="chips" style="margin:6px 0 2px">' +
+        '<button class="chip sm ' + (info.dir === -1 ? 'on' : '') + '" data-act="build-dir" data-line="' + s.line + '" data-dir="-1">往 ' + esc(info.term0) + ' 方向</button>' +
+        '<button class="chip sm ' + (info.dir === 1 ? 'on' : '') + '" data-act="build-dir" data-line="' + s.line + '" data-dir="1">往 ' + esc(info.term1) + ' 方向</button></div>';
+      const taskLine = info.taskHint ? '<div class="meta" style="color:#2f6bff;font-weight:600">' + esc(info.taskHint.id + ' ' + info.taskHint.name) + '：' + esc(info.taskHint.desc) + '</div>' : '';
+      h += '<div class="card"><div class="seg-card"><div style="flex:1;min-width:0">' +
+        '<div class="seg-name">' + lineTag(s.line) + ' ' + esc(s.a) + '—' + esc(s.b) + ' <span class="pill">' + g + ' 级</span></div>' +
+        dirChips +
+        '<div class="meta">' + s.km.toFixed(2) + ' km · 从「' + esc(info.anchorName) + '」延伸 · ' + (nextBuilt ? '接通已建站 <b>' + esc(info.nextName) + '</b>' : '新建 <b>' + esc(info.nextName) + '</b> 站') + '</div>' +
+        taskLine + gradeRow +
+        '<div class="meta">开工 <b style="color:#d88600">' + money(cost) + '</b> · 完工后自动开放下一站</div></div>' +
         '<button class="btn small ' + (can ? 'orange' : '') + '" data-act="build-start" data-id="' + s.id + '" ' + (can ? '' : 'disabled') + '>开工</button></div></div>';
     }
-    const building = [];
-    for (const id in sim.segs) { const s = sim.segs[id]; if (s.building) building.push(s); }
     if (building.length) {
       h += '<div class="sec">在建 ' + building.length + ' 段</div>';
       for (const s of building) {
-        const g = s.grade; const cost = sim.buildCost(s.id, g);
+        const g = s.grade;
         h += '<div class="card"><div class="card-row"><div class="card-name">' + lineTag(s.line) + ' ' + esc(s.a) + '—' + esc(s.b) + '</div><span class="pill orange live-pct" data-live-seg="' + s.id + '">' + Math.round((s.progress || 0) * 100) + '%</span></div>' +
-          '<div class="bar orange"><i class="live-fill" data-live-seg="' + s.id + '" style="width:' + Math.round((s.progress || 0) * 100) + '%"></i></div><div class="meta">' + g + ' 级 · ' + s.km.toFixed(2) + ' km · 完工后可一键发车/通车</div></div>';
+          '<div class="bar orange"><i class="live-fill" data-live-seg="' + s.id + '" style="width:' + Math.round((s.progress || 0) * 100) + '%"></i></div><div class="meta">' + g + ' 级 · ' + s.km.toFixed(2) + ' km · 本线施工中，完工后开放下一站并可一键发车/通车</div></div>';
       }
     }
-    h += '<div class="foot-note">提示：新区间铺通后，地图与顶部会出现蓝色「发车」（新线首段）或绿色「通车」（延伸既有交路）气泡，点击即可自动开通；也可在「发车」面板手动创建交路。</div>';
+    h += '<div class="foot-note">提示：同一条线沿选定方向逐站延伸；如需改修另一侧（如大剧院往湖贝/莲塘），点「往 XX 方向」切换即可。新区间铺通后，地图与顶部会出现「通车 / 发车」气泡。</div>';
     return h;
   }
 
@@ -2019,6 +2033,7 @@
       case 'rs-hw': sim.setRouteHeadway(ui.args.routeId, Number(id)); sim.save(); renderSheet(); break;
       case 'rs-svc': sim.setRouteService(ui.args.routeId, id); sim.save(); renderSheet(); break;
       case 'seg-grade': ui.segGrades[id] = Number(el.dataset.g); renderSheet(); break;
+      case 'build-dir': sim.setBuildDir(el.dataset.line, Number(el.dataset.dir)); sim.save(); renderSheet(); break;
       case 'build-start': {
         const s = sim.seg(id); const L = sim.line(s.line); const grades = sim.gradesForLine(s.line);
         const picked = ui.segGrades[id]; const g = grades.indexOf(picked) >= 0 ? picked : L.vmax;
