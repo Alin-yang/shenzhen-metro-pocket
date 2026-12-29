@@ -20,6 +20,48 @@
     pm: [61200, 70200, '晚高峰 17:00–19:30'],
     all: [21600, 82800, '全天 06:00–23:00'],
   };
+  // ---------------- P0/P1：每日运营任务 / 城市事件 / 节日 / 成就 ----------------
+  // 可承接大型演出 / 展会客流的枢纽站（用于「大客流」城市事件）
+  const VENUE_STATIONS = ['会展中心', '后海', '大运', '深圳湾公园', '世界之窗', '福田', '市民中心', '岗厦北'];
+  // 固定日期节日客流（按月/日，mul 为当日全网客流倍率）
+  const HOLIDAYS = [
+    { m: 1, d: 1, name: '元旦', icon: '🎉', mul: 1.20, tip: '元旦假期客流较平日上升约 20%' },
+    { m: 5, d: 1, d2: 3, name: '劳动节假期', icon: '🎉', mul: 1.25, tip: '劳动节假期客流较平日上升约 25%' },
+    { m: 10, d: 1, d2: 7, name: '国庆黄金周', icon: '🎉', mul: 1.30, tip: '国庆黄金周客流较平日上升约 30%' },
+    { m: 12, d: 31, name: '跨年夜', icon: '🎆', mul: 1.20, tip: '跨年夜客流较平日上升约 20%' },
+  ];
+  const DAILY_KINDS = ['pax', 'revenue', 'serveRate', 'build', 'expand', 'headway', 'shortturn', 'satEnd', 'noCrowd'];
+  const fmtInt = n => Math.round(Number(n) || 0).toLocaleString('en-US');
+  // 成就墙：cur(s) 返回进度值，达到 target 即解锁；trivia 为真实深圳地铁冷知识
+  const ACHV_DEFS = [
+    { id: 'first_run', name: '首发列车', desc: '发出第一条交路', target: 1, cur: s => (s.routes.length > 0 ? 1 : 0), trivia: '2004 年 12 月 28 日，深圳地铁一期工程（1 号线罗湖—世界之窗、4 号线福田口岸—少年宫）开通试运营，深圳由此进入「地铁时代」。' },
+    { id: 'pax_100k', name: '客流起步', desc: '单日客运量达到 10 万人次', target: 100000, cur: s => s.achv.stats.bestBoarded, trivia: '2019 年 5 月，深圳地铁自主研发的「车厢拥挤度智能显示系统」上线，可实时采集列车载重与位置信息，动态显示各车厢拥挤度。' },
+    { id: 'pax_1m', name: '百万客流', desc: '单日客运量达到 100 万人次', target: 1000000, cur: s => s.achv.stats.bestBoarded, trivia: '2024 年是深圳地铁开通 20 周年，20 年累计运送乘客超过 206 亿人次。' },
+    { id: 'pax_5m', name: '五百万级', desc: '单日客运量达到 500 万人次', target: 5000000, cur: s => s.achv.stats.bestBoarded, trivia: '2021 年深圳地铁线网日均客运强度达 1.45 万人次/公里，位居全国前列。' },
+    { id: 'cum_10m', name: '千万人次', desc: '累计运送乘客达到 1000 万人次', target: 10000000, cur: s => s.cumulative + s.today.boarded, trivia: '1 号线（罗宝线）是深圳最早的地铁线路，连接罗湖口岸与深圳机场东，线路色为绿色。' },
+    { id: 'cum_100m', name: '亿级网络', desc: '累计运送乘客达到 1 亿人次', target: 100000000, cur: s => s.cumulative + s.today.boarded, trivia: '2022 年深圳新开通 128 公里地铁线路，其中 126 公里为全自动运行线路。' },
+    { id: 'rev_1m', name: '单日票款破百万', desc: '单日票款达到 ¥100 万', target: 1000000, cur: s => s.achv.stats.bestRevenue, trivia: '深圳地铁按里程分段计价：2 元起步可乘 4 公里；超过 24 公里后每 1 元可乘 8 公里。' },
+    { id: 'profit_first', name: '首次盈利', desc: '任意一天运营结余为正', target: 1, cur: s => (((s.today.revenue - s.today.cost) > 0) || s.history.some(x => (x.profit || 0) > 0) ? 1 : 0), trivia: '深圳地铁 11 号线（机场线）于 2016 年 6 月 28 日开通，最高运行时速 120 公里，串联福田、南山、宝安与机场。' },
+    { id: 'st_50', name: '五十站', desc: '全网已通车 50 座车站', target: 50, cur: s => (s._builtList ? s._builtList.length : 0), trivia: '2004 年一期工程开通时，深圳地铁只有 1 号线与 4 号线两条线路、20 座车站、21.3 公里。' },
+    { id: 'st_200', name: '两百站', desc: '全网已通车 200 座车站', target: 200, cur: s => (s._builtList ? s._builtList.length : 0), trivia: '深圳地铁全网首班车一般在 06:00 前后发出，末班车在 23:00–24:00 之间，各线路略有差异——本作按各线真实运营时间模拟。' },
+    { id: 'st_all', name: '全网贯通', desc: '深圳地铁全部 ' + D.STATIONS_LIST.length + ' 座车站建成通车', target: D.STATIONS_LIST.length, cur: s => (s._builtList ? s._builtList.length : 0), trivia: '深圳地铁 20 号线一期于 2021 年 12 月 28 日开通，是深圳首条全自动运行线路。' },
+    { id: 'line_10', name: '十线运营', desc: '同时运营 10 条不同线路的交路', target: 10, cur: s => { const m = {}; for (const r of s.routes) if (!r.closed) m[r.lineId] = 1; return Object.keys(m).length; }, trivia: '深圳地铁 14 号线（东部快线）2022 年 10 月 28 日开通，按 GoA4 全自动运行标准建设，列车最高时速 120 公里。' },
+    { id: 'tasks_all', name: '蓝图完成', desc: '完成全部 ' + D.TASKS.length + ' 个铺轨任务', target: D.TASKS.length, cur: s => s.tasks.done.length, trivia: '深圳地铁 5 号线（环中线）一期（前海湾—黄贝岭）于 2011 年 6 月 22 日开通。' },
+    { id: 'auto_first', name: '无人驾驶', desc: '投入首条无人驾驶车型的线路', target: 1, cur: s => (s.trains.some(t => { const m = MODEL[t.modelId]; return m && /无人驾驶/.test(m.name); }) ? 1 : 0), trivia: '2022 年开通的 12 号线、14 号线、16 号线及 6 号线支线均采用 GoA4 全自动驾驶技术。' },
+    { id: 'long_first', name: '八节长编', desc: '投入首列 8 节长编组列车', target: 1, cur: s => (s.routes.some(r => r.consist === 'long') ? 1 : 0), trivia: '深圳地铁 20 号线首次采用 A 型 8 节编组全自动驾驶列车，最高运行时速 120 公里。' },
+    { id: 'models_all', name: '车型图鉴', desc: '让全部 ' + D.TRAINS.length + ' 种车型都投入运营', target: D.TRAINS.length, cur: s => { const m = {}; for (const t of s.trains) m[t.modelId] = 1; return Object.keys(m).length; }, trivia: '深圳地铁各线路采用 A 型、B 型车混编运行，11 号线、14 号线等快线采用 8 节编组 A 型车。' },
+    { id: 'st_first', name: '首班快车', desc: '首次开行区间快车', target: 1, cur: s => s.achv.stats.stTotal, trivia: '深圳地铁 1 号线 2011 年 6 月 15 日开通深大至机场东段，把南山科技园与深圳机场连了起来。' },
+    { id: 'st_100', name: '百班快车', desc: '累计开行 100 班区间快车', target: 100, cur: s => s.achv.stats.stTotal, trivia: '深圳地铁 8 号线（盐田线）开往盐田海滨片区，终点站小梅沙是地铁直达的海滨之一。' },
+    { id: 'streak_7', name: '准点七日', desc: '连续 7 天晚点率低于 2%', target: 7, cur: s => s.achv.stats.noLateStreak, trivia: '深圳地铁 3 号线（龙岗线）一期（双龙—草埔）于 2010 年 12 月 28 日开通。' },
+    { id: 'streak_30', name: '准点满月', desc: '连续 30 天晚点率低于 2%', target: 30, cur: s => s.achv.stats.noLateStreak, trivia: '2020 年 8 月 18 日，深圳地铁 6 号线与 10 号线同日开通试运营。' },
+    { id: 'sat_7', name: '口碑七日', desc: '连续 7 天满意度不低于 92%', target: 7, cur: s => s.achv.stats.satStreak, trivia: '深圳地铁 2 号线（蛇口线）2010 年 12 月 28 日开通赤湾至世界之窗段。' },
+    { id: 'station_100k', name: '超级车站', desc: '单站单日运走 10 万人次', target: 100000, cur: s => s.achv.stats.bestStationServed, trivia: '2026 年深圳地铁日均客运量约 1000 万人次，暑运高峰单日可破 1000 万。' },
+    { id: 'build_120', name: '时速 120', desc: '建成 1 段 120 km/h 标准的区间', target: 1, cur: s => { for (const id in s.segs) { const g = s.segs[id]; if (g.built && g.grade >= 120) return 1; } return 0; }, trivia: '深圳地铁 11 号线、14 号线与 20 号线的最高运行速度为 120 公里/小时，高于多数市区线路的 80 公里/小时。' },
+    { id: 'expand_50', name: '扩建大师', desc: '累计扩建站台 50 次', target: 50, cur: s => s.achv.stats.expandTotal, trivia: '车公庙站是深圳地铁 1、7、9、11 号线的换乘枢纽，地下四层集约布置在深南大道之下。' },
+    { id: 'year_1', name: '运营满周岁', desc: '连续运营满 365 天', target: 366, cur: s => s.day, trivia: '2004 年 12 月 28 日通车当天，开站前一个半小时，等车长龙绵延近千米，2 万余名市民见证了第一列列车。' },
+    { id: 'cash_100m', name: '亿级资金', desc: '资金达到 ¥1 亿', target: 100000000, cur: s => s.cash, trivia: '2004 年 12 月 28 日开通至今，深圳地铁已从「十字」线网成长为覆盖全市的密集轨道网络。' },
+  ];
+  const ACHV_BY_ID = {}; ACHV_DEFS.forEach(a => { ACHV_BY_ID[a.id] = a; });
   // 各小时方向耦合强度（0–23 时；6–10 时为早高峰，16–21 时为晚高峰）
   const MORNING_W = [0, 0, 0, 0, 0, 0.08, 0.45, 0.95, 1, 0.72, 0.25, 0.05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
   const EVENING_W = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.08, 0.45, 0.92, 1, 0.8, 0.42, 0.15, 0.04, 0];
@@ -76,7 +118,7 @@
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-29j';
+      this.build = '2026-12-29l';
       this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
@@ -120,8 +162,8 @@
       this.today = this._blankToday();
       this.history = []; this.cumulative = 0; this.hourly = new Array(24).fill(0);
       this.yearStats = this._blankYear(P.startYear || 2026); this.lastAnnual = null;
-      this.counters = { route: 1, train: 1 };
-      this.settings = { dailyReport: true, oldPlayer: false, muted: false, waitBadge: true, mapBase: 'road', tracks: [true, false, false, false, false, false], musicTrack: 0 };
+      this.counters = { route: 1, train: 1, event: 1, mail: 1 };
+      this.settings = { dailyReport: true, oldPlayer: false, muted: false, sfx: true, waitBadge: true, heatMap: true, mapBase: 'road', tracks: [true, false, false, false, false, false], musicTrack: 0 };
       this.lastReport = null; this._satT = -1;
       this._builtList = []; this._builtKm = 0; this._building = new Set(); this._shareHour = -1;
       this.buildDir = { L1: 1 };
@@ -131,12 +173,26 @@
       this._rebuildCaches();
       this.recomputeNetwork();
       this.sat = 100;
+      // P0/P1 状态：成就 / 评级 / 城市事件 / 乘客来信 / 每日任务
+      this.achv = this._blankAchv();
+      this.ratings = { weeks: [], months: [] };
+      this.events = this._blankEvents();
+      this.mail = this._blankMail();
+      this.lastWeekly = null; this.lastMonthly = null; this.daily = null;
+      this._dailyT = -1; this._holiDay = -1; this._holiCache = null; this._pendingRatingBonus = 0;
+      this._newDaily(1);
+      this._checkAchievements();
       if (!skipSave) { this._allowDowngrade = true; this._saveStore(); this._allowDowngrade = false; }
     }
 
     _blankToday() {
-      return { day: this.day, boarded: 0, alighted: 0, revenue: 0, cost: 0, transferred: 0, denied: 0, generated: 0, subsidy: 0, invest: 0, crowbad: 0, maxCrowd: 0 };
+      return { day: this.day, boarded: 0, alighted: 0, revenue: 0, cost: 0, transferred: 0, denied: 0, generated: 0, subsidy: 0, invest: 0, crowbad: 0, maxCrowd: 0, buildDone: 0, expand: 0, stDepart: 0, dailyReward: 0 };
     }
+    _blankAchv() {
+      return { unlocked: {}, stats: { bestBoarded: 0, bestStationServed: 0, bestRevenue: 0, bestProfit: 0, noLateStreak: 0, satStreak: 0, stTotal: 0, expandTotal: 0, buildTotal: 0, firstRunDay: 0 } };
+    }
+    _blankEvents() { return { active: [], log: [], nextDay: 2, nextAt: 3600, seed: 20260101 }; }
+    _blankMail() { return { feed: [], unread: 0, lastByKey: {}, lastAutoAt: -1e9 }; }
     _blankYear(year) {
       return { year: year, days: 0, boarded: 0, alighted: 0, generated: 0, denied: 0, revenue: 0, cost: 0, subsidy: 0, invest: 0, satSum: 0, peakBoard: 0, peakDay: 0, peakDate: '' };
     }
@@ -627,9 +683,16 @@
     _buildDone(segId, silent) {
       const s = this.segs[segId]; if (!s) return;
       s.built = true; s.building = false; s.progress = 1;
-      for (const n of [s.a, s.b]) { if (!this.stations[n].built) this.stations[n].built = true; }
+      const opened = [];
+      for (const n of [s.a, s.b]) { if (!this.stations[n].built) { this.stations[n].built = true; opened.push(n); } }
       this._rebuildCaches();
-      if (!silent) { this.recomputeNetwork(); this._checkTasks(); }
+      if (!silent) {
+        this.recomputeNetwork(); this._checkTasks();
+        if (this.today) this.today.buildDone = (this.today.buildDone || 0) + 1;
+        if (this.achv && this.achv.stats) this.achv.stats.buildTotal++;
+        const L = LINE[s.line];
+        if (this._mail) this._mail('news', '【新站开通】' + L.name + '（' + L.nick + '）「' + s.a + '—' + s.b + '」区间建成' + (opened.length ? '，' + opened.join('、') + '站正式迎客！' : '，本线运力进一步提升。'), { key: 'build:' + segId, lineId: s.line });
+      }
     }
     expandPlatform(name) {
       const st = this.stations[name]; const d = DEF[name];
@@ -638,6 +701,9 @@
       const cost = this.platformExpandCost(name);
       if (this.cash < cost) return { ok: false, msg: '资金不足' };
       this.cash -= cost; st.platforms++; st.expanded++; this.today.invest += cost;
+      this.today.expand = (this.today.expand || 0) + 1;
+      if (this.achv && this.achv.stats) this.achv.stats.expandTotal++;
+      if (this._mail) this._mail('news', '【站台扩建】' + name + ' 站台扩建至 ' + st.platforms + ' 座，高峰时段可同时容纳更多列车折返与停靠。', { key: 'expand:' + name, station: name });
       return { ok: true, cost, msg: name + ' 站台扩至 ' + st.platforms + ' 座' };
     }
 
@@ -656,6 +722,362 @@
       this.tasks.current = cur ? cur.id : null;
     }
     consumeTaskNotice() { const n = this._taskNotice || null; this._taskNotice = null; return n; }
+
+    /* ---------------- P0：每日动态任务 ---------------- */
+    _demandPotential() {
+      const factor = 0.4 + 0.6 * this.sat / 100; let pot = 0;
+      for (const n of this._builtList) {
+        const st = this.stations[n]; if (!st) continue;
+        pot += DEF[n].weight * P.baseDemand * factor * (st._originF || 1) * this.demandMulAt(n);
+      }
+      return pot;
+    }
+    _makeDailyTask(kind, scale) {
+      const sc = clamp(scale == null ? 1 : Number(scale) || 1, 0.1, 1);
+      const sb = Math.max(0.3, sc);
+      const pot = this._demandPotential();
+      const rwBase = clamp(Math.round(pot * 0.25 / 1000) * 1000, 10000, 150000);
+      const reward = k => Math.max(5000, Math.round(rwBase * k * sb / 1000) * 1000);
+      switch (kind) {
+        case 'pax': return { kind, title: '客运达标', desc: '今日运走 ' + fmtInt(Math.max(1000, Math.round(pot * 0.5 * sc / 1000) * 1000)) + ' 人次', target: Math.max(1000, Math.round(pot * 0.5 * sc / 1000) * 1000), unit: '人次', reward: reward(1), gate: 0, val: 0, pct: 0, done: false };
+        case 'revenue': { const last = this.history[this.history.length - 1]; const fare = last && last.boarded > 0 ? clamp(last.revenue / last.boarded, 2, 8) : 2.4; const tg = Math.max(5000, Math.round(pot * 0.5 * fare * sc / 1000) * 1000); return { kind, title: '票款目标', desc: '今日票款达到 ¥' + fmtInt(tg), target: tg, unit: '元', reward: reward(1), gate: 0, val: 0, pct: 0, done: false }; }
+        case 'serveRate': return { kind, title: '高效疏运', desc: '12:00 后当日运走率达到 85%', target: 85, unit: '%', reward: reward(0.8), gate: 21600, val: 0, pct: 0, done: false };
+        case 'satEnd': if (!this.routes.some(r => !r.closed)) return null; return { kind, title: '口碑运营', desc: '20:00 后满意度保持 90% 以上', target: 90, unit: '%', reward: reward(0.8), gate: 50400, val: 0, pct: 0, done: false };
+        case 'noCrowd': if (this._builtList.length < 3 || !this.routes.some(r => !r.closed)) return null; return { kind, title: '站台有序', desc: '16:00 后全网没有超员站台', target: 0, unit: '站', reward: reward(0.7), gate: 36000, val: 0, pct: 0, done: false };
+        case 'build': { let any = this.buildableSegs().length > 0; if (!any) for (const id in this.segs) { if (this.segs[id].building) { any = true; break; } } if (!any) return null; return { kind, title: '推进建设', desc: '今日建成 1 段新区间', target: 1, unit: '段', reward: reward(1.5), gate: 0, val: 0, pct: 0, done: false }; }
+        case 'expand': { let any = false; for (const n of this._builtList) { if (this.stations[n].platforms < P.maxPlatforms[DEF[n].tier]) { any = true; break; } } if (!any) return null; return { kind, title: '扩建站台', desc: '今日扩建 1 座车站站台', target: 1, unit: '座', reward: reward(0.8), gate: 0, val: 0, pct: 0, done: false }; }
+        case 'headway': { const rs = this.routes.filter(r => !r.closed); const slow = rs.filter(r => r.headway > 240); if (!slow.length) return null; const cur = rs.length - slow.length; return { kind, title: '加密班次', desc: '让 ' + (cur + 1) + ' 条交路发车间隔降至 240 秒以内', target: cur + 1, unit: '条', reward: reward(0.6), gate: 0, val: 0, pct: 0, done: false }; }
+        case 'shortturn': if (!this.routes.some(r => !r.closed && r.service === 'shortturn')) return null; return { kind, title: '开行快车', desc: '今日完成 3 班区间快车', target: 3, unit: '班', reward: reward(1), gate: 0, val: 0, pct: 0, done: false };
+      }
+      return null;
+    }
+    _newDaily(scale) {
+      scale = clamp(scale == null ? 1 : Number(scale) || 1, 0.1, 1);
+      const coin = (this.day % 2 === 0);
+      const pool = [coin ? 'pax' : 'revenue', 'serveRate'];
+      for (const k of ['build', 'expand', 'headway', 'shortturn', 'satEnd', 'noCrowd']) { if (this._makeDailyTask(k, scale)) pool.push(k); }
+      if (pool.length < 3) pool.push(coin ? 'revenue' : 'pax');
+      this.dailySeq = ((this.dailySeq || 0) + 1) >>> 0;
+      let seed = ((this.day * 7919 + this.dailySeq * 104729) ^ 0x5bd1e995) >>> 0;
+      const rnd = () => { seed = ((seed * 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+      for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); const tmp = pool[i]; pool[i] = pool[j]; pool[j] = tmp; }
+      const kinds = [];
+      for (const k of pool) { if (kinds.indexOf(k) >= 0) continue; kinds.push(k); if (kinds.length >= 3) break; }
+      const tasks = [];
+      for (let i = 0; i < kinds.length; i++) { const t = this._makeDailyTask(kinds[i], scale); if (!t) continue; t.id = 'D' + this.day + '-' + (tasks.length + 1); tasks.push(t); }
+      this.daily = { day: this.day, tasks, done: 0, total: tasks.length, reward: 0, scale, swaps: 0 };
+      this._updateDailyTasks();
+    }
+    _dailyTaskValue(t) {
+      const tgt = t.target || 0; let val = 0, gateOk = !t.gate || this.dayTime >= t.gate, done = false, pct = 0;
+      switch (t.kind) {
+        case 'pax': val = Math.round(this.today.alighted); done = val >= tgt; pct = tgt > 0 ? val / tgt * 100 : 100; break;
+        case 'revenue': val = Math.round(this.today.revenue); done = val >= tgt; pct = tgt > 0 ? val / tgt * 100 : 100; break;
+        case 'serveRate': val = this.today.generated > 0 ? Math.round(clamp(this.today.alighted / this.today.generated, 0, 1) * 100) : 0; done = gateOk && val >= tgt; pct = tgt > 0 ? val / tgt * 100 : 0; break;
+        case 'satEnd': val = Math.round(this.sat); done = gateOk && val >= tgt; pct = tgt > 0 ? val / tgt * 100 : 0; break;
+        case 'noCrowd': val = this._crowded || 0; done = gateOk && val <= 0; pct = val <= 0 ? (gateOk ? 100 : 55) : Math.max(5, 100 - val * 25); break;
+        case 'build': val = this.today.buildDone || 0; done = val >= tgt; pct = tgt > 0 ? val / tgt * 100 : 0; break;
+        case 'expand': val = this.today.expand || 0; done = val >= tgt; pct = tgt > 0 ? val / tgt * 100 : 0; break;
+        case 'headway': val = 0; for (const r of this.routes) if (!r.closed && r.headway <= 240) val++; done = val >= tgt; pct = tgt > 0 ? val / tgt * 100 : 0; break;
+        case 'shortturn': val = this.today.stDepart || 0; done = val >= tgt; pct = tgt > 0 ? val / tgt * 100 : 0; break;
+      }
+      return { val, done, pct: clamp(pct, 0, 100) };
+    }
+    _updateDailyTasks() {
+      const d = this.daily; if (!d || d.day !== this.day || !Array.isArray(d.tasks)) return;
+      let done = 0, reward = 0;
+      for (const t of d.tasks) {
+        if (t.done) { done++; reward += t.reward || 0; continue; }
+        const r = this._dailyTaskValue(t); t.val = r.val; t.pct = r.done ? 100 : r.pct;
+        if (r.done) {
+          t.done = true; t.doneAt = this.dayTime; done++; reward += t.reward || 0;
+          this.cash += t.reward || 0; this.today.subsidy += t.reward || 0; this.today.dailyReward = (this.today.dailyReward || 0) + (t.reward || 0);
+          (this._dailyNotices = this._dailyNotices || []).push({ id: t.id, title: t.title, reward: t.reward || 0 });
+        }
+      }
+      d.done = done; d.reward = reward;
+    }
+    swapDailyTask(idx) {
+      const d = this.daily; if (!d || d.day !== this.day || !d.tasks || !d.tasks[idx]) return { ok: false, msg: '任务不存在' };
+      if (d.tasks[idx].done) return { ok: false, msg: '已完成的任务不能更换' };
+      const used = d.tasks.map(t => t.kind); const scale = d.scale || 1;
+      const cands = DAILY_KINDS.filter(k => used.indexOf(k) < 0 && this._makeDailyTask(k, scale));
+      if (!cands.length) return { ok: false, msg: '今日已没有其他可替换的任务' };
+      d.swaps = (d.swaps || 0) + 1;
+      const pick = cands[(this.day + idx * 3 + d.swaps * 5) % cands.length];
+      const fresh = this._makeDailyTask(pick, scale); if (!fresh) return { ok: false, msg: '暂无可替换任务' };
+      fresh.id = d.tasks[idx].id; fresh.swapped = true;
+      d.tasks[idx] = fresh; this._updateDailyTasks();
+      return { ok: true, task: fresh };
+    }
+    consumeDailyNotices() { const a = this._dailyNotices || []; this._dailyNotices = []; return a; }
+
+    /* ---------------- P0：成就墙 ---------------- */
+    _checkAchievements() {
+      const a = this.achv; if (!a || !a.stats) return false;
+      const s = a.stats;
+      if (this.routes.length && !s.firstRunDay) s.firstRunDay = this.day;
+      if (this.today.boarded > s.bestBoarded) s.bestBoarded = this.today.boarded;
+      if (this.today.revenue > s.bestRevenue) s.bestRevenue = this.today.revenue;
+      const prof = this.today.revenue - this.today.cost; if (prof > s.bestProfit) s.bestProfit = prof;
+      for (const n of this._builtList) { const d = this.stations[n].dayServed || 0; if (d > s.bestStationServed) s.bestStationServed = d; }
+      let any = false;
+      for (const def of ACHV_DEFS) {
+        if (a.unlocked[def.id]) continue;
+        let cur = 0; try { cur = Number(def.cur(this)) || 0; } catch (e) { cur = 0; }
+        if (cur >= def.target) {
+          a.unlocked[def.id] = this.day;
+          (this._achvNotices = this._achvNotices || []).push({ id: def.id, name: def.name, desc: def.desc });
+          any = true;
+        }
+      }
+      return any;
+    }
+    achvList() {
+      const out = [];
+      for (const def of ACHV_DEFS) {
+        let cur = 0; try { cur = Number(def.cur(this)) || 0; } catch (e) { cur = 0; }
+        const day = this.achv && this.achv.unlocked ? (this.achv.unlocked[def.id] || 0) : 0;
+        out.push({ id: def.id, name: def.name, desc: def.desc, trivia: def.trivia, target: def.target, cur: Math.max(0, cur), done: !!day, day: day || 0 });
+      }
+      return out;
+    }
+    consumeAchvNotices() { const a = this._achvNotices || []; this._achvNotices = []; return a; }
+
+    /* ---------------- P0：周报 / 月度评级 ---------------- */
+    _aggregate(days) {
+      const a = { days: days.length, boarded: 0, alighted: 0, revenue: 0, cost: 0, subsidy: 0, invest: 0, denied: 0, generated: 0, satSum: 0, lateSum: 0, crowdedSum: 0, maxCrowd: 0 };
+      for (const d of days) {
+        a.boarded += d.boarded || 0; a.alighted += d.alighted || 0; a.revenue += d.revenue || 0; a.cost += d.cost || 0;
+        a.subsidy += d.subsidy || 0; a.invest += d.invest || 0; a.denied += d.denied || 0;
+        a.satSum += d.sat || 0; a.lateSum += d.lateRate || 0; a.crowdedSum += d.crowded || 0;
+        if ((d.maxCrowd || 0) > a.maxCrowd) a.maxCrowd = d.maxCrowd;
+        const sr = Number(d.servedRate); const g = (sr && sr > 0.0001) ? (d.alighted || 0) / sr : 0; a.generated += g;
+      }
+      a.avgSat = a.days ? a.satSum / a.days : 100;
+      a.lateRate = a.days ? a.lateSum / a.days : 0;
+      a.avgCrowded = a.days ? a.crowdedSum / a.days : 0;
+      a.servedRate = a.generated > 0 ? clamp(a.alighted / a.generated, 0, 1) : 0;
+      a.profit = a.revenue - a.cost;
+      return a;
+    }
+    _gradeOf(a) {
+      const sat = clamp(a.avgSat, 0, 100);
+      const punctual = clamp(1 - (a.lateRate || 0), 0, 1) * 100;
+      const served = clamp(a.servedRate || 0, 0, 1) * 100;
+      const margin = a.revenue > 0 ? clamp((a.revenue - a.cost) / a.revenue, -1, 1) : (a.cost > 0 ? -1 : 0);
+      const profitScore = clamp(55 + margin * 110, 0, 100);
+      const score = 0.35 * sat + 0.20 * punctual + 0.25 * served + 0.20 * profitScore;
+      let grade, title;
+      if (score >= 92) { grade = 'S'; title = '卓越运营'; }
+      else if (score >= 82) { grade = 'A'; title = '优秀运营'; }
+      else if (score >= 68) { grade = 'B'; title = '稳定运营'; }
+      else { grade = 'C'; title = '有待提升'; }
+      const dims = [
+        { k: '满意度', v: sat, w: 0.35 }, { k: '准点率', v: punctual, w: 0.20 }, { k: '运走率', v: served, w: 0.25 }, { k: '盈利能力', v: profitScore, w: 0.20 },
+      ].sort((x, y) => (x.v * x.w) - (y.v * y.w));
+      const weak = dims[0];
+      let comment = '各项指标均衡，继续保持。';
+      if (weak.v < 82) comment = weak.k === '满意度' ? '站台拥挤与晚点在拉低口碑，优先处理超员站台与晚点交路。' : weak.k === '准点率' ? '晚点率偏高：检查发车间隔是否过密、折返站台是否够用。' : weak.k === '运走率' ? '乘客滞留偏多：高峰时段加开列车或缩短发车间隔。' : '经营结余偏低：控制运营成本并提升票款收入。';
+      return { score, grade, title, comment, parts: { sat, punctual, served, profitScore } };
+    }
+    _ratingBonus(type, grade, rev) {
+      const r = Math.max(0, rev || 0); const month = type === 'month';
+      const num = x => Math.round(x / 1000) * 1000;
+      if (grade === 'S') return clamp(num(r * (month ? 0.05 : 0.03)), month ? 50000 : 20000, month ? 800000 : 300000);
+      if (grade === 'A') return clamp(num(r * (month ? 0.025 : 0.015)), month ? 20000 : 10000, month ? 300000 : 120000);
+      return 0;
+    }
+    _buildRating(type, fromDay, toDay) {
+      const days = this.history.filter(x => x.day >= fromDay && x.day <= toDay);
+      if (!days.length) return null;
+      const agg = this._aggregate(days);
+      agg.type = type; agg.fromDay = fromDay; agg.toDay = toDay;
+      const pd = this.dateParts(toDay);
+      agg.key = type === 'month' ? (pd.y + '-' + String(pd.m).padStart(2, '0')) : ('W' + Math.ceil(toDay / 7));
+      agg.label = type === 'month' ? (pd.y + ' 年 ' + pd.m + ' 月') : ('第 ' + Math.ceil(toDay / 7) + ' 周（' + this.dateString(fromDay).slice(5) + ' 至 ' + this.dateString(toDay).slice(5) + '）');
+      const g = this._gradeOf(agg);
+      agg.score = Math.round(g.score * 10) / 10; agg.grade = g.grade; agg.title = g.title; agg.comment = g.comment; agg.parts = g.parts;
+      agg.bonus = this._ratingBonus(type, agg.grade, agg.revenue);
+      agg.brief = { key: agg.key, label: agg.label, grade: agg.grade, score: agg.score, bonus: agg.bonus, toDay: toDay, days: agg.days };
+      return agg;
+    }
+    consumeWeekly() { const w = this.lastWeekly; this.lastWeekly = null; return w; }
+    consumeMonthly() { const m = this.lastMonthly; this.lastMonthly = null; return m; }
+
+    /* ---------------- P1：城市事件 / 节日客流 ---------------- */
+    holidayInfo() {
+      if (this._holiDay === this.day) return this._holiCache || null;
+      this._holiDay = this.day; let hit = null;
+      const p = this.dateParts(this.day);
+      for (const h of HOLIDAYS) { if (p.m === h.m && p.d >= h.d && p.d <= (h.d2 || h.d)) { hit = h; break; } }
+      this._holiCache = hit || null;
+      return this._holiCache;
+    }
+    _rnd() { const e = this.events; e.seed = ((e.seed * 1664525) + 1013904223) >>> 0; return e.seed / 4294967296; }
+    _venueStation() {
+      const cands = VENUE_STATIONS.filter(n => { const st = this.stations[n]; return st && st.built && st.dests && st.dests.length > 0; });
+      if (!cands.length) return null;
+      return cands[Math.floor(this._rnd() * cands.length)];
+    }
+    demandMulAt(name) {
+      let m = 1; const h = this.holidayInfo(); if (h) m *= h.mul;
+      const act = this.events && this.events.active;
+      if (act) for (const ev of act) {
+        if (ev.kind === 'rain') m *= ev.mul || 1.15;
+        else if (ev.kind === 'crowd' && ev.station === name) m *= ev.mul || 2.2;
+      }
+      return m;
+    }
+    _travelMul(lineId) {
+      const act = this.events && this.events.active;
+      if (act) for (const ev of act) if (ev.kind === 'fault' && ev.lineId === lineId) return ev.mul || 1.35;
+      return 1;
+    }
+    _makeEvent(kind) {
+      const now = this.simTime;
+      if (kind === 'rain') return { id: 'E' + (this.counters.event++), kind: 'rain', icon: '🌧', title: '暴雨橙色预警', desc: '暴雨来袭，全市地铁进站客流上升约 15%，请提前加密班次、备足运力。', tip: '事件结束时全网满意度不低于 85% 即可获得应急处置奖励。', mul: 1.15, start: now, end: now + 4 * 3600, station: '', lineId: '' };
+      if (kind === 'fault') {
+        const lines = []; for (const r of this.routes) { if (!r.closed && r.trains.length && lines.indexOf(r.lineId) < 0) lines.push(r.lineId); }
+        if (!lines.length) return null;
+        const lid = lines[Math.floor(this._rnd() * lines.length)]; const L = LINE[lid];
+        return { id: 'E' + (this.counters.event++), kind: 'fault', icon: '🛠', title: L.name + ' 信号故障', desc: L.name + '（' + L.nick + '）出现信号故障，列车区间运行时间增加约 35%，预计持续 2 小时。', tip: '可增派车辆或调整间隔缓解，事件结束时满意度不低于 80% 即可获得奖励。', mul: 1.35, start: now, end: now + 2 * 3600, station: '', lineId: lid };
+      }
+      if (kind === 'crowd') {
+        const name = this._venueStation(); if (!name) return null; const st = this.stations[name];
+        return { id: 'E' + (this.counters.event++), kind: 'crowd', icon: '🎤', title: name + ' 大客流', desc: name + ' 周边有大型演出 / 展会活动，进站客流约为平时的 2.2 倍，预计持续 3 小时。', tip: '为该站加大运力、缩短间隔，避免站台超员与乘客滞留即可获得奖励。', mul: 2.2, start: now, end: now + 3 * 3600, station: name, lineId: '', denied0: st.denied || 0, gen0: st.generated || 0, wait0: st.waiting || 0 };
+      }
+      return null;
+    }
+    _triggerEvent() {
+      const e = this.events; if (!e) return;
+      const actKinds = {}; for (const ev of e.active) actKinds[ev.kind] = 1;
+      const kinds = [];
+      if (!actKinds.fault && this.routes.some(r => !r.closed && r.trains.length)) kinds.push('fault');
+      if (!actKinds.rain) kinds.push('rain');
+      if (!actKinds.crowd && this._venueStation()) kinds.push('crowd');
+      let ev = null;
+      if (kinds.length) ev = this._makeEvent(kinds[Math.floor(this._rnd() * kinds.length)]);
+      if (ev) {
+        e.active.push(ev); if (e.active.length > 3) e.active.shift();
+        (this._eventNotices = this._eventNotices || []).push({ type: 'start', id: ev.id, kind: ev.kind, title: ev.title, text: '城市事件 · ' + ev.title + '：' + ev.desc });
+        this._mail('event', '【城市事件】' + ev.title + '：' + ev.desc, { key: 'ev:' + ev.id, station: ev.station, lineId: ev.lineId });
+      }
+      e.nextDay = this.day + 2 + Math.floor(this._rnd() * 3);
+      e.nextAt = 3600 + Math.floor(this._rnd() * 36000);
+    }
+    _resolveEvent(ev) {
+      const pot = this._demandPotential();
+      const rw = clamp(Math.round(pot * 0.15 / 1000) * 1000, 8000, 100000);
+      if (ev.kind === 'rain') { const ok = this.sat >= 85; return { success: ok, reward: ok ? rw : 0, note: ok ? '暴雨期间运营平稳，满意度保持在 ' + Math.round(this.sat) + '%。' : '暴雨期间满意度降至 ' + Math.round(this.sat) + '%，运力仍有提升空间。' }; }
+      if (ev.kind === 'fault') { const L = LINE[ev.lineId]; const ok = this.sat >= 80; return { success: ok, reward: ok ? rw : 0, note: ok ? (L ? L.name : '故障线路') + ' 信号已恢复，期间满意度 ' + Math.round(this.sat) + '%。' : (L ? L.name : '故障线路') + ' 故障期间满意度降至 ' + Math.round(this.sat) + '%。' }; }
+      if (ev.kind === 'crowd') {
+        const st = this.stations[ev.station] || { generated: 0, denied: 0, waiting: 0 };
+        const dGen = Math.max(0, (st.generated || 0) - (ev.gen0 || 0)); const dDenied = Math.max(0, (st.denied || 0) - (ev.denied0 || 0));
+        const ratio = (st.waiting || 0) / Math.max(1, this.capOf(ev.station));
+        const ok = dDenied <= Math.max(300, dGen * 0.15) && ratio < 0.95;
+        return { success: ok, reward: ok ? rw : 0, note: ok ? ev.station + ' 大客流疏导有序，共疏散 ' + fmtInt((st.served || 0)) + ' 人，滞留率 ' + Math.round(dDenied / Math.max(1, dGen) * 100) + '%。' : ev.station + ' 出现乘客滞留：约 ' + fmtInt(dDenied) + ' 人未能上车，站台负荷 ' + Math.round(ratio * 100) + '%。' };
+      }
+      return { success: false, reward: 0, note: '事件结束' };
+    }
+    _updateEvents() {
+      const e = this.events; if (!e) return;
+      for (let i = e.active.length - 1; i >= 0; i--) {
+        const ev = e.active[i]; if (this.simTime < ev.end) continue;
+        const res = this._resolveEvent(ev);
+        e.active.splice(i, 1);
+        e.log.push({ key: ev.id, kind: ev.kind, icon: ev.icon, title: ev.title, day: this.day, success: res.success, note: res.note, reward: res.reward || 0, station: ev.station || '', lineId: ev.lineId || '' });
+        if (e.log.length > 12) e.log.shift();
+        if (res.success && res.reward) { this.cash += res.reward; this.today.subsidy += res.reward; }
+        (this._eventNotices = this._eventNotices || []).push({ type: 'end', success: res.success, title: ev.title, text: '城市事件结束 · ' + ev.title + '：' + res.note + (res.success ? ' 应急处置奖励 ' + this._wan(res.reward) : ''), station: ev.station || '', lineId: ev.lineId || '' });
+        this._mail(res.success ? 'praise' : 'event', (res.success ? '【处置得当】' : '【事件结束】') + ev.title + '：' + res.note, { key: 'evend:' + ev.id, station: ev.station, lineId: ev.lineId });
+      }
+      if (this.day > e.nextDay || (this.day === e.nextDay && this.dayTime >= e.nextAt)) this._triggerEvent();
+      if (e.active.length > 3) e.active.splice(0, e.active.length - 3);
+    }
+    activeEvents() {
+      const out = [];
+      const h = this.holidayInfo();
+      if (h) out.push({ kind: 'holiday', holiday: true, icon: h.icon, title: h.name, desc: h.tip, tip: '节日客流高峰，注意加密班次与站台疏导。', station: '', lineId: '', remain: 0, until: '全天' });
+      if (this.events) for (const ev of this.events.active) {
+        const remain = Math.max(0, ev.end - this.simTime);
+        out.push({ id: ev.id, kind: ev.kind, icon: ev.icon, title: ev.title, desc: ev.desc, tip: ev.tip, station: ev.station || '', lineId: ev.lineId || '', remain, until: this.hhmm((this.clockSec() + remain) % 86400) });
+      }
+      return out;
+    }
+    nextEventDays() { if (!this.events) return 0; return Math.max(0, this.events.nextDay - this.day); }
+    consumeEventNotices() { const a = this._eventNotices || []; this._eventNotices = []; return a; }
+
+    /* ---------------- P1：乘客来信 / 站台播报 ---------------- */
+    _mail(kind, text, opt) {
+      const m = this.mail; if (!m || !text) return;
+      opt = opt || {};
+      const now = this.simTime;
+      const key = opt.key || ((opt.station ? 'st:' + opt.station : opt.lineId ? 'ln:' + opt.lineId : 'all') + ':' + kind);
+      if (m.lastByKey && m.lastByKey[key] != null && now - m.lastByKey[key] < 6 * 3600) return;
+      const item = { id: 'M' + (this.counters.mail++), day: this.day, clock: this.clockString(), kind, text: String(text).slice(0, 300), station: opt.station || '', lineId: opt.lineId || '', read: false, t: now };
+      m.feed.push(item); if (m.feed.length > 40) m.feed.shift();
+      m.unread = Math.min(99, (m.unread || 0) + 1);
+      if (m.lastByKey) m.lastByKey[key] = now;
+      (this._mailNotices = this._mailNotices || []).push(item);
+    }
+    _updateMail() {
+      const m = this.mail; if (!m) return;
+      // 自动播报（拥挤 / 晚点 / 点赞）做节流：每 2 游戏小时最多一批，同类同站 6 小时冷却
+      const autoOk = this.simTime - (m.lastAutoAt == null ? -1e9 : m.lastAutoAt) >= 7200;
+      let sent = 0;
+      if (autoOk) {
+        for (const n of this._builtList) {
+          if (sent >= 2) break;
+          const st = this.stations[n]; const cap = Math.max(1, this.capOf(n)); const ratio = st.waiting / cap;
+          const was = !!st._mCrowd; st._mCrowd = ratio > 0.92;
+          if (ratio > 0.92 && !was) { this._mail('complaint', '【拥挤】' + n + '站候车 ' + fmtInt(st.waiting) + ' 人，站台接近上限，乘客排队到了站厅……', { key: 'crowd:' + n, station: n }); sent++; }
+          else if (ratio < 0.55 && was) { this._mail('praise', '【点赞】' + n + '站台恢复通畅，候车 ' + fmtInt(st.waiting) + ' 人，乘客：终于不用等三趟车了。', { key: 'clear:' + n, station: n }); sent++; }
+        }
+        if (sent < 2) for (const r of this.routes) {
+          if (sent >= 2) break;
+          if (r.closed || r.departCount <= 4) continue;
+          const lr = r.lateCount / Math.max(1, r.departCount);
+          if (lr > 0.3) { const before = (m.lastByKey || {})['late:' + r.lineId]; if (before == null || this.simTime - before >= 6 * 3600) { this._mail('complaint', '【晚点】' + LINE[r.lineId].name + ' ' + this.routeName(r) + ' 晚点偏多（约 ' + Math.round(lr * 100) + '%），乘客吐槽：等车全靠运气。', { key: 'late:' + r.lineId, lineId: r.lineId }); sent++; } }
+        }
+        if (this.dayTime >= 32400 && this.dayTime < 34200 && this.sat >= 96 && this.today.boarded > 0) { const before = (m.lastByKey || {})['praise:d' + this.day]; if (before == null) { this._mail('praise', '【点赞】今天地铁又准又稳，满意度 ' + Math.round(this.sat) + '%，上班路都变顺了。', { key: 'praise:d' + this.day }); sent++; } }
+        if (sent > 0) m.lastAutoAt = this.simTime;
+      }
+    }
+    readMail() { const m = this.mail; if (!m) return []; m.unread = 0; for (const it of m.feed) it.read = true; return m.feed; }
+    consumeMailNotices() { const a = this._mailNotices || []; this._mailNotices = []; return a; }
+
+    /* ---------------- P1：瓶颈诊断 ---------------- */
+    bottlenecks() {
+      const stations = [];
+      for (const n of this._builtList) {
+        const st = this.stations[n]; const cap = Math.max(1, this.capOf(n)); const ratio = st.waiting / cap;
+        if (st.waiting >= 100 || ratio > 0.55) stations.push({ name: n, waiting: Math.round(st.waiting), ratio, crowded: ratio > 0.95 });
+      }
+      stations.sort((a, b) => (b.ratio - a.ratio) || (b.waiting - a.waiting));
+      const segMap = {};
+      for (const t of this.trains) {
+        if (t.state !== 'RUN' || !t.segId) continue;
+        const sg = this.segs[t.segId]; if (!sg) continue;
+        const r = clamp((t.load || 0) / Math.max(1, t.capacity || 1), 0, 1.5);
+        const cur = segMap[t.segId]; if (!cur || cur.ratio < r) segMap[t.segId] = { segId: t.segId, lineId: sg.line, a: sg.a, b: sg.b, ratio: r, load: Math.round(t.load || 0), capacity: t.capacity || 0 };
+      }
+      const segs = Object.keys(segMap).map(k => segMap[k]).sort((a, b) => b.ratio - a.ratio).slice(0, 4);
+      const routes = [];
+      for (const r of this.routes) {
+        if (r.closed) continue;
+        const lr = r.departCount > 3 ? r.lateCount / Math.max(1, r.departCount) : 0;
+        if (lr > 0.08) routes.push({ id: r.id, label: this.routeLabel(r), lateRate: lr, headway: r.headway, trains: r.trains.length, lineId: r.lineId });
+      }
+      routes.sort((a, b) => b.lateRate - a.lateRate);
+      return { stations: stations.slice(0, 4), segs, routes: routes.slice(0, 3) };
+    }
+    _tickSystems() {
+      this._updateDailyTasks();
+      this._checkAchievements();
+      this._updateEvents();
+      this._updateMail();
+    }
 
     /* ---------------- 交路 / 列车 ---------------- */
     _buildStops(route) {
@@ -766,7 +1188,7 @@
     routeRoundTripSec(route) {
       const stops = route._stops || [route.fromIdx, route.toIdx]; let one = 0;
       for (let k = 1; k < stops.length; k++) {
-        for (let i = stops[k - 1]; i < stops[k]; i++) one += this.segTravelSec(this.segs[route.lineId + ':' + i]);
+        for (let i = stops[k - 1]; i < stops[k]; i++) one += this.segTravelSec(this.segs[route.lineId + ':' + i]) * this._travelMul(route.lineId);
         one += 55;
       }
       return 2 * one + 2 * P.turnSec;
@@ -808,6 +1230,7 @@
         const item = plan.items.find(x => x.routeId === route.id);
         if (item) { if (item.headwayChange) this.setRouteHeadway(route.id, item.headwayNeed); if (item.buy > 0) this._buyTrain(route, item.buy); }
       }
+      if (this._mail) this._mail('news', '【新线发车】' + L.name + '（' + L.nick + '）新交路「' + this.routeName(route) + '」首班车已发出，间隔 ' + Math.round(route.headway / 60) + ' 分钟。', { key: 'route:' + route.id, lineId: route.lineId });
       return { ok: true, route };
     }
     _buyTrain(route, n) {
@@ -1076,7 +1499,7 @@
         if (!st.dests || !st.dests.length) continue;
         const pf = PROFILE[name];
         const oF = Math.max(0.05, (1 + (pf.mo - 1) * mw + (pf.eo - 1) * ew) / pf.avg);
-        const wDaily = DEF[name].weight * P.baseDemand * factor * oF;
+        const wDaily = DEF[name].weight * P.baseDemand * factor * oF * this.demandMulAt(name);
         for (const d of st.dests) {
           if (!d.edges || !d.edges.length) continue;
           if (d.edges[0].line !== route.lineId) continue;
@@ -1184,7 +1607,7 @@
         // 运营时段外（首班前 / 末班后）不产生候车；首末班按该站实际交路经过时刻
         if (st._openAt != null && (svc < st._openAt || svc > st._closeAt)) continue;
         // 出发强度随站点属性与时段变化（早高峰居住区多、晚高峰就业区多），日总量已归一
-        const daily = DEF[n].weight * P.baseDemand * factor * (st._originF || 1);
+        const daily = DEF[n].weight * P.baseDemand * factor * (st._originF || 1) * this.demandMulAt(n);
         const add = daily / 86400 * dt * curve;
         if (add <= 0) continue;
         const cap = this.capOf(n);
@@ -1296,7 +1719,7 @@
               if (ns === undefined) { t.state = 'TURN'; t.timer = 2; continue; }
               const nxt = t.cur + t.dir;
               const seg = this.segs[route.lineId + ':' + Math.min(t.cur, nxt)];
-              t.state = 'RUN'; t.progress = 0; t.segId = seg.id; t.toIdx = nxt; t.runTime = this.segTravelSec(seg);
+              t.state = 'RUN'; t.progress = 0; t.segId = seg.id; t.toIdx = nxt; t.runTime = this.segTravelSec(seg) * this._travelMul(seg.line);
             }
           }
         } else if (t.state === 'RUN') {
@@ -1316,7 +1739,7 @@
               // 区间快车时段刚结束：空车通过至终点回库，不中途乘降
               const nxt = t.cur + t.dir;
               const seg = this.segs[route.lineId + ':' + Math.min(t.cur, nxt)];
-              t.state = 'RUN'; t.progress = 0; t.segId = seg.id; t.toIdx = nxt; t.runTime = this.segTravelSec(seg);
+              t.state = 'RUN'; t.progress = 0; t.segId = seg.id; t.toIdx = nxt; t.runTime = this.segTravelSec(seg) * this._travelMul(seg.line);
             } else if (isStop) {
               this._alightAt(t, route, L.stations[t.cur]);
               this._boardAt(t, route, t.cur);
@@ -1325,7 +1748,7 @@
             } else {
               const nxt = t.cur + t.dir;
               const seg = this.segs[route.lineId + ':' + Math.min(t.cur, nxt)];
-              t.state = 'RUN'; t.progress = 0; t.segId = seg.id; t.toIdx = nxt; t.runTime = this.segTravelSec(seg);
+              t.state = 'RUN'; t.progress = 0; t.segId = seg.id; t.toIdx = nxt; t.runTime = this.segTravelSec(seg) * this._travelMul(seg.line);
             }
           }
         } else break;
@@ -1389,6 +1812,7 @@
       t.load = t.capacity - space; t._lastBoard = boarded;
     }
     _recordDeparture(route, dir) {
+      if (route.service === 'shortturn') { if (this.today) this.today.stDepart = (this.today.stDepart || 0) + 1; if (this.achv && this.achv.stats) this.achv.stats.stTotal++; }
       const k = dir > 0 ? '1' : '-1'; const last = route.lastDepart[k]; const now = this.simTime;
       if (last > -1e8) {
         route.departCount++;
@@ -1448,9 +1872,10 @@
       if (this.dayTime > 57600) this._sweepClosedWaiting(); // 22:00 后随时清理已收车方向/车站的残留候车
       const cost = (this.trains.length * P.trainCostPerDay + this._builtList.length * P.stationCostPerDay + this._builtKm * P.kmCostPerDay) * dt / 86400;
       this.today.cost += cost; this.cash -= cost;
-      if (this.simTime - this._satT >= 5) { this._satT = this.simTime; this.computeSatisfaction(); }
+      if (this.simTime - this._satT >= 5) { this._satT = this.simTime; this.computeSatisfaction(); this._tickSystems(); }
     }
     _rollDay() {
+      this._updateDailyTasks();
       this.computeSatisfaction();
       const t = this.today;
       const summary = {
@@ -1459,10 +1884,45 @@
         servedRate: t.generated > 0 ? clamp(t.alighted / t.generated, 0, 1) : 1, lateRate: this._lateRate || 0,
         crowded: this._crowded || 0, maxCrowd: this._maxCrowd || 0, subsidy: Math.round(t.subsidy), invest: Math.round(t.invest),
         denied: Math.round(t.denied), cash: Math.round(this.cash),
+        dailyDone: this.daily ? this.daily.tasks.filter(x => x.done).length : 0, dailyTotal: this.daily ? this.daily.tasks.length : 0, dailyReward: this.daily ? (this.daily.reward || 0) : 0,
       };
       this.history.push(summary); if (this.history.length > 90) this.history.shift();
       this.cumulative += summary.boarded;
       this.lastReport = summary;
+      // 成就统计与连续天数（先更新连续计数再检查解锁）
+      if (this.achv && this.achv.stats) {
+        const st = this.achv.stats;
+        st.bestBoarded = Math.max(st.bestBoarded || 0, summary.boarded); st.bestRevenue = Math.max(st.bestRevenue || 0, summary.revenue);
+        st.bestProfit = Math.max(st.bestProfit || 0, summary.profit);
+        for (const n of this._builtList) { const d = this.stations[n].dayServed || 0; if (d > st.bestStationServed) { st.bestStationServed = d; } }
+        if (summary.boarded > 0) {
+          if ((summary.lateRate || 0) < 0.02) st.noLateStreak = (st.noLateStreak || 0) + 1; else st.noLateStreak = 0;
+          if ((summary.sat || 0) >= 92) st.satStreak = (st.satStreak || 0) + 1; else st.satStreak = 0;
+        }
+      }
+      this._checkAchievements();
+      // 周报 / 月度评级（基于 history 聚合；奖励先记账，跨天后计入新一天财政拨款）
+      this._pendingRatingBonus = 0;
+      if (this.day % 7 === 0) {
+        const wk = this._buildRating('week', this.day - 6, this.day);
+        if (wk) {
+          this.lastWeekly = wk;
+          this.ratings.weeks.push(wk.brief); if (this.ratings.weeks.length > 12) this.ratings.weeks.shift();
+          if (wk.bonus > 0) { this.cash += wk.bonus; this._pendingRatingBonus += wk.bonus; }
+        }
+      }
+      {
+        const pd = this.dateParts(this.day), nd = this.dateParts(this.day + 1);
+        if (nd.y !== pd.y || nd.m !== pd.m) {
+          const monthStart = Math.round((Date.UTC(pd.y, pd.m - 1, 1) - Date.UTC(P.startYear || 2026, 0, 1)) / 86400000) + 1;
+          const mo = this._buildRating('month', monthStart, this.day);
+          if (mo) {
+            this.lastMonthly = mo;
+            this.ratings.months.push(mo.brief); if (this.ratings.months.length > 12) this.ratings.months.shift();
+            if (mo.bonus > 0) { this.cash += mo.bonus; this._pendingRatingBonus += mo.bonus; }
+          }
+        }
+      }
       // 年度累计（2026-01-01 起；跨年后自动生成上一年度报告并开启新年度累计）
       const y = this.dateParts(summary.day).y;
       if (!this.yearStats || this.yearStats.year !== y) this.yearStats = this._blankYear(y);
@@ -1477,10 +1937,14 @@
       }
       this.day++;
       this.today = this._blankToday(); this.today.day = this.day;
+      if (this._pendingRatingBonus) { this.today.subsidy += this._pendingRatingBonus; this._pendingRatingBonus = 0; }
       for (const n of this._builtList) { const st = this.stations[n]; st.waiting = 0; st.groups = {}; st.gkm = {}; st.dayGen = 0; st.dayServed = 0; }
       for (const r of this.routes) { r.departCount = Math.round(r.departCount * 0.5); r.lateCount = Math.round(r.lateCount * 0.5); r.lastDepart = { '1': -1e9, '-1': -1e9 }; r.dayBoarded = 0; r.dayRev = 0; }
       this.hourly = new Array(24).fill(0);
       if (this.settings.oldPlayer) { try { const plan = this.computeAutoPlan(); if (plan.totalDeficit || (plan.headwayChanges && plan.headwayChanges.length)) this.applyAutoPlan(plan); } catch (e) {} }
+      this._newDaily(1);
+      this._checkAchievements();
+      if (this._mail) this._mail('news', '【今日早报】' + this.dateLabel(this.day) + '：昨日运走 ' + fmtInt(summary.alighted) + ' 人次，票款 ¥' + fmtInt(summary.revenue) + '，满意度 ' + Math.round(summary.sat) + '%。', { key: 'morning:' + this.day });
       this._saveStore();
     }
     consumeReport() { const r = this.lastReport; this.lastReport = null; return r; }
@@ -1508,7 +1972,7 @@
       }
       const serveRate = st.dayGen > 0 ? clamp(st.dayServed / st.dayGen, 0, 1) : 1;
       const served = !!(this._served && this._served.stops[name]);
-      const demand = served ? Math.round(d.weight * P.baseDemand * (0.4 + 0.6 * this.sat / 100) * (st._originF || 1)) : 0;
+      const demand = served ? Math.round(d.weight * P.baseDemand * (0.4 + 0.6 * this.sat / 100) * (st._originF || 1) * this.demandMulAt(name)) : 0;
       return { name, def: d, built: st.built, served, platforms: st.platforms, maxPlatforms: P.maxPlatforms[d.tier], cap, waiting: Math.round(st.waiting), waitingExact: st.waiting, ratio, parked, serveRate, demand, denied: st.denied, tier: d.tier, expandCost: this.platformExpandCost(name), groups: st.groups, dests: st.dests };
     }
     stationArrivals(name, limit) {
@@ -1551,6 +2015,7 @@
           trains: this.trains.map(t => ({ id: t.id, routeId: t.routeId, modelId: t.modelId, consist: t.consist, capacity: t.capacity, cur: t.cur, toIdx: t.toIdx, dir: t.dir, state: t.state, timer: t.timer, progress: t.progress, segId: t.segId, runTime: t.runTime, onboard: t.onboard, load: t.load })),
           stations: st, segs: sg, tasks: this.tasks, today: this.today, history: this.history,
           cumulative: this.cumulative, counters: this.counters, settings: this.settings, hourly: this.hourly, yearStats: this.yearStats, buildDir: this.buildDir || {},
+          daily: this.daily, achv: this.achv, ratings: this.ratings, events: this.events, mail: this.mail ? { feed: this.mail.feed, unread: this.mail.unread } : null,
         },
       });
     }
@@ -1698,7 +2163,7 @@
         this.yearStats.peakDate = typeof s.yearStats.peakDate === 'string' ? s.yearStats.peakDate : '';
       }
       this.hourly = (Array.isArray(s.hourly) && s.hourly.length === 24) ? s.hourly.map(v => Math.max(0, num(v, 0))) : new Array(24).fill(0);
-      this.counters = { route: Math.max(1, int(s.counters && s.counters.route, 1)), train: Math.max(1, int(s.counters && s.counters.train, 1)) };
+      this.counters = { route: Math.max(1, int(s.counters && s.counters.route, 1)), train: Math.max(1, int(s.counters && s.counters.train, 1)), event: Math.max(1, int(s.counters && s.counters.event, 1)), mail: Math.max(1, int(s.counters && s.counters.mail, 1)) };
       for (const r of this.routes) { const m = /^R(\d+)$/.exec(r.id); if (m) this.counters.route = Math.max(this.counters.route, Number(m[1]) + 1); }
       for (const t of this.trains) { const m = /(\d{4})$/.exec(t.id); if (m) this.counters.train = Math.max(this.counters.train, Number(m[1]) + 1); }
 
@@ -1707,7 +2172,7 @@
       const tracks = Array.isArray(sv2.tracks) ? sv2.tracks.map(Boolean).slice(0, 6) : [true, false, false, false, false, false];
       while (tracks.length < 6) tracks.push(false);
       this.settings = {
-        dailyReport: sv2.dailyReport !== false, oldPlayer: !!sv2.oldPlayer, muted: !!sv2.muted, waitBadge: sv2.waitBadge !== false,
+        dailyReport: sv2.dailyReport !== false, oldPlayer: !!sv2.oldPlayer, muted: !!sv2.muted, sfx: sv2.sfx !== false, waitBadge: sv2.waitBadge !== false, heatMap: sv2.heatMap !== false,
         mapBase: (sv2.mapBase === 'std' || sv2.mapBase === 'sat' || sv2.mapBase === 'road') ? sv2.mapBase : 'road', tracks, musicTrack: Math.min(4, Math.max(0, int(sv2.musicTrack, 0))),
       };
 
@@ -1719,6 +2184,75 @@
       this._rebuildCaches();
       this.recomputeNetwork();
       this.computeSatisfaction();
+
+      // ---- P0/P1：成就 / 评级 / 事件 / 来信 / 每日任务（旧存档缺省自动初始化） ----
+      this.achv = this._blankAchv();
+      if (s.achv && typeof s.achv === 'object') {
+        const un = (s.achv.unlocked && typeof s.achv.unlocked === 'object') ? s.achv.unlocked : {};
+        for (const id in un) { if (ACHV_BY_ID[id] && isFinite(Number(un[id]))) this.achv.unlocked[id] = Math.max(0, int(un[id], 0)); }
+        const stt = (s.achv.stats && typeof s.achv.stats === 'object') ? s.achv.stats : {};
+        for (const k in this.achv.stats) this.achv.stats[k] = Math.max(0, num(stt[k], 0));
+      }
+      this.ratings = { weeks: [], months: [] };
+      if (s.ratings && typeof s.ratings === 'object') {
+        for (const key of ['weeks', 'months']) {
+          const arr = Array.isArray(s.ratings[key]) ? s.ratings[key] : [];
+          for (const it of arr) {
+            if (!it || typeof it !== 'object' || typeof it.grade !== 'string' || !/^[SABC]$/.test(it.grade)) continue;
+            this.ratings[key].push({ key: String(it.key || ''), label: String(it.label || ''), grade: it.grade, score: num(it.score, 0), bonus: Math.max(0, int(it.bonus, 0)) });
+          }
+          if (this.ratings[key].length > 12) this.ratings[key] = this.ratings[key].slice(-12);
+        }
+      }
+      this.events = this._blankEvents();
+      if (s.events && typeof s.events === 'object') {
+        const ev0 = s.events, base = this.events;
+        base.nextDay = Math.max(1, int(ev0.nextDay, this.day + 1)); base.nextAt = clampN(ev0.nextAt, 0, 86400, 7200); base.seed = (Math.floor(num(ev0.seed, 20260101)) >>> 0) || 20260101;
+        if (Array.isArray(ev0.active)) for (const ev of ev0.active) {
+          if (!ev || typeof ev !== 'object' || ['rain', 'fault', 'crowd'].indexOf(ev.kind) < 0) continue;
+          base.active.push({
+            id: String(ev.id || ('E' + (this.counters.event++))), kind: ev.kind, icon: String(ev.icon || '⚠'), title: String(ev.title || '城市事件').slice(0, 60), desc: String(ev.desc || '').slice(0, 200), tip: String(ev.tip || '').slice(0, 200),
+            mul: clampN(ev.mul, 1, 3, 1), start: num(ev.start, this.simTime), end: num(ev.end, this.simTime + 3600),
+            station: (typeof ev.station === 'string' && this.stations[ev.station]) ? ev.station : '', lineId: (typeof ev.lineId === 'string' && LINE[ev.lineId]) ? ev.lineId : '',
+            denied0: Math.max(0, num(ev.denied0, 0)), gen0: Math.max(0, num(ev.gen0, 0)), wait0: Math.max(0, num(ev.wait0, 0)),
+          });
+          if (base.active.length >= 3) break;
+        }
+        if (Array.isArray(ev0.log)) for (const lg of ev0.log.slice(-12)) {
+          if (!lg || typeof lg !== 'object' || typeof lg.title !== 'string') continue;
+          base.log.push({ key: String(lg.key || ''), kind: String(lg.kind || ''), icon: String(lg.icon || '•'), title: lg.title.slice(0, 60), day: Math.max(1, int(lg.day, this.day)), success: !!lg.success, note: String(lg.note || '').slice(0, 200), reward: Math.max(0, int(lg.reward, 0)), station: String(lg.station || ''), lineId: String(lg.lineId || '') });
+        }
+      }
+      this.mail = this._blankMail();
+      if (s.mail && typeof s.mail === 'object') {
+        if (Array.isArray(s.mail.feed)) for (const m of s.mail.feed.slice(-40)) {
+          if (!m || typeof m !== 'object' || typeof m.text !== 'string') continue;
+          this.mail.feed.push({ id: String(m.id || ('M' + (this.counters.mail++))), day: Math.max(1, int(m.day, this.day)), clock: String(m.clock || '00:00'), kind: ['complaint', 'praise', 'news', 'event'].indexOf(m.kind) >= 0 ? m.kind : 'news', text: m.text.slice(0, 300), station: String(m.station || ''), lineId: String(m.lineId || ''), read: !!m.read, t: num(m.t, 0) });
+        }
+        this.mail.unread = Math.min(99, Math.max(0, int(s.mail.unread, 0)));
+        for (const m of this.mail.feed) { const mm = /^M(\d+)$/.exec(m.id); if (mm) this.counters.mail = Math.max(this.counters.mail, Number(mm[1]) + 1); }
+      }
+      this.lastWeekly = null; this.lastMonthly = null; this.daily = null; this._dailyT = -1; this._holiDay = -1; this._holiCache = null; this._pendingRatingBonus = 0;
+      if (s.daily && typeof s.daily === 'object' && s.daily.day === this.day && Array.isArray(s.daily.tasks) && s.daily.tasks.length) {
+        const scale = clampN(s.daily.scale, 0.1, 1, 1); const tasks = [];
+        for (const t of s.daily.tasks.slice(0, 4)) {
+          if (!t || typeof t !== 'object' || DAILY_KINDS.indexOf(t.kind) < 0) continue;
+          const done = !!t.done;
+          tasks.push({
+            kind: t.kind, id: String(t.id || ('D' + this.day + '-' + (tasks.length + 1))), title: String(t.title || t.kind).slice(0, 30), desc: String(t.desc || '').slice(0, 80),
+            target: Math.max(0, num(t.target, 1)), unit: String(t.unit || ''), reward: Math.max(0, int(t.reward, 0)), gate: Math.max(0, num(t.gate, 0)),
+            done, doneAt: done ? Math.max(0, num(t.doneAt, 0)) : 0, swapped: !!t.swapped, val: done ? num(t.val, 0) : 0, pct: done ? 100 : 0,
+          });
+        }
+        if (tasks.length) this.daily = { day: this.day, tasks, done: tasks.filter(x => x.done).length, total: tasks.length, reward: tasks.filter(x => x.done).reduce((a, x) => a + (x.reward || 0), 0), scale, swaps: Math.max(0, int(s.daily.swaps, 0)) };
+      }
+      if (!this.daily) {
+        const remain = clamp((64800 - this.dayTime) / 64800, 0.15, 1);
+        this._newDaily(remain);
+      } else {
+        for (const t of this.daily.tasks) { if (t.done) continue; const r = this._dailyTaskValue(t); t.val = r.val; t.pct = r.pct; }
+      }
+      this._checkAchievements();
       return this;
     }
     _store() { try { return typeof localStorage !== 'undefined' ? localStorage : null; } catch (e) { return null; } }
@@ -1769,6 +2303,8 @@
     save() { return this._saveStore(); }
   }
 
+  MetroSim.ACHIEVEMENTS = ACHV_DEFS;
+  MetroSim.DAILY_KINDS = DAILY_KINDS;
   MetroSim.saveRank = saveRank;
   MetroSim.rankCmp = rankCmp;
   MetroSim.SAVE_KEYS = { main: SAVE_KEY, backup: SAVE_BACKUP_KEY, corrupt: SAVE_CORRUPT_KEY, snaps: SAVE_SNAP_KEYS };

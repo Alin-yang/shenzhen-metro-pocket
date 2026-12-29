@@ -12,7 +12,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icon-180.png">
   <link rel="icon" type="image/png" href="icon-192.png">
-  <link rel="stylesheet" href="style.css?v=20261229j">
+  <link rel="stylesheet" href="style.css?v=20261229l">
 </head>
 <body>
 <div id="app">
@@ -41,6 +41,8 @@
   <main class="stage" id="mapWrap">
     <canvas id="map"></canvas>
     <div class="build-strip" id="buildStrip" hidden></div>
+    <div class="event-bar" id="eventBar" hidden></div>
+    <button class="news-btn" id="newsBtn" hidden><span class="news-ic">✉</span><span id="newsLabel">乘客来信</span><i class="news-dot" id="newsCount" hidden>0</i></button>
     <div class="hint" id="hint">点地图上的「罗湖」发车：选车型 → 选方向 → 发车</div>
     <div class="tools" id="mapTools">
       <button id="mapBaseBtn" class="mapbase-btn" title="切换地图底图" aria-label="切换地图底图">
@@ -48,6 +50,7 @@
         <span id="mapBaseLabel">路网</span>
       </button>
       <button id="fitBtn" title="全览">⤢</button>
+      <button id="heatBtn" title="拥堵热力显示">热</button>
       <button id="zoomIn" title="放大">+</button>
       <button id="zoomOut" title="缩小">−</button>
     </div>
@@ -99,9 +102,9 @@
 
   <div class="toast" id="toast"></div>
 </div>
-<script src="vendor/workbuddy-cloud-sdk.js?v=20261229j"></script>
-<script src="data.js?v=20261229j"></script>
-<script src="sim.js?v=20261229j"></script>
-<script src="app.js?v=20261229j"></script>
+<script src="vendor/workbuddy-cloud-sdk.js?v=20261229l"></script>
+<script src="data.js?v=20261229l"></script>
+<script src="sim.js?v=20261229l"></script>
+<script src="app.js?v=20261229l"></script>
 </body>
 </html>
