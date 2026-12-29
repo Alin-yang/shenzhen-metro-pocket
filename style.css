@@ -490,6 +490,26 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
 .news-btn:active { transform: scale(.97); }
 .tools button.active { background: var(--primary); color: #fff; border-color: var(--primary); }
 
+/* A 批：乘客诉求工单 */
+.tk-card { border-left: 3px solid #2f6bff; }
+.tk-card.tk-resolved { border-left-color: #128a52; }
+.tk-card.tk-expired { border-left-color: #d88600; }
+.tk-ic { font-size: 14px; margin-right: 3px; }
+.tk-text { font-size: 12.5px; line-height: 1.5; color: #223247; margin: 2px 0 6px; }
+.tk-diag { margin: 4px 0 8px; border: 1px solid #e3ebf6; border-radius: 9px; background: #f6f9fe; }
+.tk-diag summary { cursor: pointer; padding: 6px 9px; font-size: 11px; font-weight: 800; color: #3c628f; list-style: none; }
+.tk-diag summary::-webkit-details-marker { display: none; }
+.tk-diag summary::before { content: '▸ '; }
+.tk-diag[open] summary::before { content: '▾ '; }
+.tk-diag-body { padding: 0 9px 8px; font-size: 11px; line-height: 1.55; color: #4a5f78; }
+.tk-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.tk-acts .btn { flex: 1 1 auto; }
+.tk-acts .btn[disabled] { opacity: .5; cursor: not-allowed; }
+.tk-pending { font-size: 11px; color: #2456a8; background: #edf4ff; border-radius: 8px; padding: 6px 8px; margin: 6px 0; }
+.tk-esc { font-size: 11px; color: #a15c00; background: #fff7e8; border-radius: 8px; padding: 6px 8px; margin: 6px 0; }
+.tk-res { font-size: 11px; color: #0e7a49; background: #eaf9f1; border-radius: 8px; padding: 7px 9px; margin: 6px 0; }
+.news-btn.has-ticket { border-color: #f0b27a; background: #fff5e8; color: #8a4b00; box-shadow: 0 3px 10px rgba(214,120,20,.18); }
+
 @media (max-width: 390px) {
   .hud { gap: 5px; padding: 6px 7px; margin: 8px 8px 0; }
   .brand-logo { width: 28px; height: 28px; font-size: 13px; }

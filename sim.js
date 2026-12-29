@@ -30,7 +30,17 @@
     { m: 10, d: 1, d2: 7, name: '国庆黄金周', icon: '🎉', mul: 1.30, tip: '国庆黄金周客流较平日上升约 30%' },
     { m: 12, d: 31, name: '跨年夜', icon: '🎆', mul: 1.20, tip: '跨年夜客流较平日上升约 20%' },
   ];
-  const DAILY_KINDS = ['pax', 'revenue', 'serveRate', 'build', 'expand', 'headway', 'shortturn', 'satEnd', 'noCrowd'];
+  const DAILY_KINDS = ['pax', 'revenue', 'serveRate', 'build', 'expand', 'headway', 'shortturn', 'satEnd', 'noCrowd', 'ticket'];
+  // A 批：可解释的乘客诉求工单（乘客画像 / 根因类型）
+  const TICKET_KINDS = ['headway', 'addTrain', 'platform', 'delay', 'event', 'satisfaction', 'crowd'];
+  const PERSONAS = {
+    commuter: { name: '通勤族', ic: '💼' },
+    student: { name: '学生', ic: '🎒' },
+    elder: { name: '长者', ic: '👵' },
+    business: { name: '商务客', ic: '👔' },
+    tourist: { name: '游客', ic: '🧳' },
+    parent: { name: '带娃家长', ic: '🧸' },
+  };
   const fmtInt = n => Math.round(Number(n) || 0).toLocaleString('en-US');
   // 成就墙：cur(s) 返回进度值，达到 target 即解锁；trivia 为真实深圳地铁冷知识
   const ACHV_DEFS = [
@@ -60,6 +70,8 @@
     { id: 'expand_50', name: '扩建大师', desc: '累计扩建站台 50 次', target: 50, cur: s => s.achv.stats.expandTotal, trivia: '车公庙站是深圳地铁 1、7、9、11 号线的换乘枢纽，地下四层集约布置在深南大道之下。' },
     { id: 'year_1', name: '运营满周岁', desc: '连续运营满 365 天', target: 366, cur: s => s.day, trivia: '2004 年 12 月 28 日通车当天，开站前一个半小时，等车长龙绵延近千米，2 万余名市民见证了第一列列车。' },
     { id: 'cash_100m', name: '亿级资金', desc: '资金达到 ¥1 亿', target: 100000000, cur: s => s.cash, trivia: '2004 年 12 月 28 日开通至今，深圳地铁已从「十字」线网成长为覆盖全市的密集轨道网络。' },
+    { id: 'ticket_10', name: '服务之星', desc: '累计妥善处置 10 条乘客诉求', target: 10, cur: s => (s.achv && s.achv.stats ? s.achv.stats.resolvedTickets : 0), trivia: '深圳地铁自 2018 年起在车站推行「服务之星」评选，以乘客满意度与现场处置效率为主要依据。' },
+    { id: 'ticket_sat', name: '口碑回访', desc: '处置回访时满意度达到 95%', target: 1, cur: s => (s.achv && s.achv.stats && s.achv.stats.bestResolvedSat >= 95 ? 1 : 0), trivia: '深圳地铁多条线路在站台与车厢设置乘客意见二维码，建议可直达运营服务热线与站务处置流程。' },
   ];
   const ACHV_BY_ID = {}; ACHV_DEFS.forEach(a => { ACHV_BY_ID[a.id] = a; });
   // 各小时方向耦合强度（0–23 时；6–10 时为早高峰，16–21 时为晚高峰）
@@ -118,7 +130,7 @@
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-29l';
+      this.build = '2026-12-29m';
       this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
@@ -180,19 +192,20 @@
       this.mail = this._blankMail();
       this.lastWeekly = null; this.lastMonthly = null; this.daily = null;
       this._dailyT = -1; this._holiDay = -1; this._holiCache = null; this._pendingRatingBonus = 0;
+      this._ticketT = -1e9; this._ticketCheckT = -1e9;
       this._newDaily(1);
       this._checkAchievements();
       if (!skipSave) { this._allowDowngrade = true; this._saveStore(); this._allowDowngrade = false; }
     }
 
     _blankToday() {
-      return { day: this.day, boarded: 0, alighted: 0, revenue: 0, cost: 0, transferred: 0, denied: 0, generated: 0, subsidy: 0, invest: 0, crowbad: 0, maxCrowd: 0, buildDone: 0, expand: 0, stDepart: 0, dailyReward: 0 };
+      return { day: this.day, boarded: 0, alighted: 0, revenue: 0, cost: 0, transferred: 0, denied: 0, generated: 0, subsidy: 0, invest: 0, crowbad: 0, maxCrowd: 0, buildDone: 0, expand: 0, stDepart: 0, dailyReward: 0, ticketsDone: 0 };
     }
     _blankAchv() {
-      return { unlocked: {}, stats: { bestBoarded: 0, bestStationServed: 0, bestRevenue: 0, bestProfit: 0, noLateStreak: 0, satStreak: 0, stTotal: 0, expandTotal: 0, buildTotal: 0, firstRunDay: 0 } };
+      return { unlocked: {}, stats: { bestBoarded: 0, bestStationServed: 0, bestRevenue: 0, bestProfit: 0, noLateStreak: 0, satStreak: 0, stTotal: 0, expandTotal: 0, buildTotal: 0, firstRunDay: 0, resolvedTickets: 0, bestResolvedSat: 0 } };
     }
     _blankEvents() { return { active: [], log: [], nextDay: 2, nextAt: 3600, seed: 20260101 }; }
-    _blankMail() { return { feed: [], unread: 0, lastByKey: {}, lastAutoAt: -1e9 }; }
+    _blankMail() { return { feed: [], unread: 0, lastByKey: {}, lastAutoAt: -1e9, tickets: [], stats: { created: 0, resolved: 0, overdue: 0 }, seq: 1 }; }
     _blankYear(year) {
       return { year: year, days: 0, boarded: 0, alighted: 0, generated: 0, denied: 0, revenue: 0, cost: 0, subsidy: 0, invest: 0, satSum: 0, peakBoard: 0, peakDay: 0, peakDate: '' };
     }
@@ -748,6 +761,7 @@
         case 'expand': { let any = false; for (const n of this._builtList) { if (this.stations[n].platforms < P.maxPlatforms[DEF[n].tier]) { any = true; break; } } if (!any) return null; return { kind, title: '扩建站台', desc: '今日扩建 1 座车站站台', target: 1, unit: '座', reward: reward(0.8), gate: 0, val: 0, pct: 0, done: false }; }
         case 'headway': { const rs = this.routes.filter(r => !r.closed); const slow = rs.filter(r => r.headway > 240); if (!slow.length) return null; const cur = rs.length - slow.length; return { kind, title: '加密班次', desc: '让 ' + (cur + 1) + ' 条交路发车间隔降至 240 秒以内', target: cur + 1, unit: '条', reward: reward(0.6), gate: 0, val: 0, pct: 0, done: false }; }
         case 'shortturn': if (!this.routes.some(r => !r.closed && r.service === 'shortturn')) return null; return { kind, title: '开行快车', desc: '今日完成 3 班区间快车', target: 3, unit: '班', reward: reward(1), gate: 0, val: 0, pct: 0, done: false };
+        case 'ticket': if (!this.routes.some(r => !r.closed)) return null; return { kind, title: '服务响应', desc: '今日处置 2 条乘客诉求', target: 2, unit: '条', reward: reward(0.8), gate: 0, val: 0, pct: 0, done: false };
       }
       return null;
     }
@@ -755,7 +769,7 @@
       scale = clamp(scale == null ? 1 : Number(scale) || 1, 0.1, 1);
       const coin = (this.day % 2 === 0);
       const pool = [coin ? 'pax' : 'revenue', 'serveRate'];
-      for (const k of ['build', 'expand', 'headway', 'shortturn', 'satEnd', 'noCrowd']) { if (this._makeDailyTask(k, scale)) pool.push(k); }
+      for (const k of ['build', 'expand', 'headway', 'shortturn', 'satEnd', 'noCrowd', 'ticket']) { if (this._makeDailyTask(k, scale)) pool.push(k); }
       if (pool.length < 3) pool.push(coin ? 'revenue' : 'pax');
       this.dailySeq = ((this.dailySeq || 0) + 1) >>> 0;
       let seed = ((this.day * 7919 + this.dailySeq * 104729) ^ 0x5bd1e995) >>> 0;
@@ -780,6 +794,7 @@
         case 'expand': val = this.today.expand || 0; done = val >= tgt; pct = tgt > 0 ? val / tgt * 100 : 0; break;
         case 'headway': val = 0; for (const r of this.routes) if (!r.closed && r.headway <= 240) val++; done = val >= tgt; pct = tgt > 0 ? val / tgt * 100 : 0; break;
         case 'shortturn': val = this.today.stDepart || 0; done = val >= tgt; pct = tgt > 0 ? val / tgt * 100 : 0; break;
+        case 'ticket': val = this.today.ticketsDone || 0; done = val >= tgt; pct = tgt > 0 ? val / tgt * 100 : 0; break;
       }
       return { val, done, pct: clamp(pct, 0, 100) };
     }
@@ -962,6 +977,10 @@
         e.active.push(ev); if (e.active.length > 3) e.active.shift();
         (this._eventNotices = this._eventNotices || []).push({ type: 'start', id: ev.id, kind: ev.kind, title: ev.title, text: '城市事件 · ' + ev.title + '：' + ev.desc });
         this._mail('event', '【城市事件】' + ev.title + '：' + ev.desc, { key: 'ev:' + ev.id, station: ev.station, lineId: ev.lineId });
+        if (this.mail && ev.station) {
+          const rt = ev.lineId ? (this.routes.find(r => !r.closed && r.lineId === ev.lineId) || this._routeServing(ev.station)) : this._routeServing(ev.station);
+          this._makeTicket('event', ev.station, rt || null, ev, this._ticketSnapshot(ev.station, rt || null), true);
+        }
       }
       e.nextDay = this.day + 2 + Math.floor(this._rnd() * 3);
       e.nextAt = 3600 + Math.floor(this._rnd() * 36000);
@@ -1047,6 +1066,283 @@
     readMail() { const m = this.mail; if (!m) return []; m.unread = 0; for (const it of m.feed) it.read = true; return m.feed; }
     consumeMailNotices() { const a = this._mailNotices || []; this._mailNotices = []; return a; }
 
+    /* ---------------- A 批：可解释乘客诉求工单 ---------------- */
+    tickets() { return (this.mail && Array.isArray(this.mail.tickets)) ? this.mail.tickets : []; }
+    ticketStats() {
+      const ts = this.tickets();
+      const out = { open: 0, pending: 0, resolved: 0, expired: 0, total: ts.length, resolvedTotal: this.mail && this.mail.stats ? this.mail.stats.resolved : 0 };
+      for (const t of ts) { if (out[t.status] != null) out[t.status]++; }
+      return out;
+    }
+    consumeTicketNotices() { const a = this._ticketNotices || []; this._ticketNotices = []; return a; }
+    _personaFor(def, holiday) {
+      const type = String((def && def.type) || '');
+      const hour = Math.floor(this.dayTime / 3600);
+      const pick = arr => arr[Math.floor(this._rnd() * arr.length)];
+      if (holiday && /hub|scenic/.test(type)) return pick(['tourist', 'parent']);
+      if (hour >= 7 && hour <= 9) return pick(['commuter', 'student', 'business']);
+      if (hour >= 17 && hour <= 19) return pick(['commuter', 'parent', 'elder']);
+      if (/cbd/.test(type)) return pick(['business', 'commuter']);
+      if (/res/.test(type)) return pick(['elder', 'parent', 'student']);
+      if (/hub|scenic/.test(type)) return pick(['tourist', 'commuter']);
+      return pick(['commuter', 'student', 'elder', 'business']);
+    }
+    _routeServing(name) {
+      const idx = LINE && this._served && this._served.stops ? this._served.stops[name] : null;
+      let best = null;
+      for (const r of this.routes) {
+        if (r.closed) continue;
+        const L = LINE[r.lineId]; if (!L) continue;
+        const i = L.stations.indexOf(name);
+        if (i < r.fromIdx || i > r.toIdx || !r._stopSet || !r._stopSet.has(i)) continue;
+        if (!best || (r.service === 'local' && best.service !== 'local') || (r.service === best.service && r.trains.length > best.trains.length)) best = r;
+      }
+      return best;
+    }
+    _routeAvgLoad(route) {
+      if (!route || !route.trains.length) return 0;
+      let sum = 0, n = 0;
+      for (const tid of route.trains) { const t = this.trainById[tid]; if (t && t.state !== 'IDLE') { sum += (t.load || 0) / Math.max(1, t.capacity || 1); n++; } }
+      return n ? sum / n : 0;
+    }
+    _ticketSnapshot(name, route) {
+      const st = this.stations[name];
+      const cap = st ? this.capOf(name) : 1;
+      const tcap = route ? this.trainCapacityBy(route.modelId, route.consist) : 1608;
+      const queueTrains = st ? st.waiting / Math.max(1, tcap) : 0;
+      return {
+        waiting: Math.round(st ? st.waiting : 0), cap, ratio: st ? st.waiting / Math.max(1, cap) : 0,
+        queueTrains: Math.round(queueTrains * 10) / 10, pressure: clamp(queueTrains / 0.8, 0, 1),
+        platforms: st ? st.platforms : 0, headway: route ? route.headway : P.maxHeadwaySec,
+        trains: route ? route.trains.length : 0, loadPct: Math.round(this._routeAvgLoad(route) * 100),
+        lateRate: route && route.departCount > 3 ? route.lateCount / Math.max(1, route.departCount) : 0,
+        sat: Math.round(this.sat),
+      };
+    }
+    _ticketActions(kind, name, route, ev) {
+      const st = this.stations[name]; const acts = [];
+      const curH = route ? route.headway : 480;
+      // 可行性：单列往返时间 ÷ 配车数决定最小不晚点间隔；低于该值会直接诱发晚点
+      const rt = route ? this.routeRoundTripSec(route) : 0;
+      const minFeasible = route && route.trains.length ? Math.ceil(rt / route.trains.length / 60) * 60 : P.minHeadwaySec;
+      const safeTarget = Math.max(P.minHeadwaySec, Math.ceil((minFeasible * 1.05) / 60) * 60);
+      const targetH = (curH > 360 ? Math.max(P.minHeadwaySec, 180) : Math.max(P.minHeadwaySec, 240));
+      const feasibleH = Math.max(safeTarget, targetH);
+      const price = route ? this.trainPrice(route.modelId, route.consist) : 0;
+      const expandCost = st ? this.platformExpandCost(name) : 0;
+      const canExpand = st && st.platforms < P.maxPlatforms[DEF[name].tier];
+      const addTrain = route ? { type: 'addTrain', label: '加购 1 列车', routeId: route.id, station: '', sec: 0, cost: price, note: '为 ' + this.routeName(route) + ' 增开 1 列，约 ' + this._wan(price) } : null;
+      const shorten = route && feasibleH < curH ? { type: 'headway', label: '缩短间隔至 ' + Math.round(feasibleH / 60) + ' 分', routeId: route.id, station: '', sec: feasibleH, cost: 0, note: this.routeName(route) + ' 间隔 ' + Math.round(curH / 60) + ' 分 → ' + Math.round(feasibleH / 60) + ' 分（配车可承受）' } : null;
+      const expand = canExpand ? { type: 'expandPlatform', label: '扩建站台', routeId: '', station: name, sec: 0, cost: expandCost, note: name + ' 站台扩至 ' + (st.platforms + 1) + ' 座，约 ' + this._wan(expandCost) } : null;
+      const express = route ? { type: 'openShortTurn', label: '开行区间快车', routeId: route.id, station: '', sec: 0, cost: 0, note: '为 ' + LINE[route.lineId].name + ' 增设高峰快车分流' } : null;
+      if (kind === 'headway') { if (shorten) acts.push(shorten); if (addTrain) acts.push(addTrain); }
+      else if (kind === 'addTrain') { if (addTrain) acts.push(addTrain); if (shorten) acts.push(shorten); }
+      else if (kind === 'platform') { if (expand) acts.push(expand); if (addTrain) acts.push(addTrain); if (express) acts.push(express); }
+      else if (kind === 'delay') { if (shorten) acts.push(shorten); if (addTrain) acts.push(addTrain); }
+      else if (kind === 'event') {
+        if (ev && ev.kind === 'crowd' && expand) acts.push(expand);
+        if (addTrain) acts.push(addTrain);
+        acts.push({ type: 'waitEvent', label: '已知悉，加强监控', routeId: '', station: '', sec: 0, cost: 0, note: '事件结束后自动回访运营状态' });
+      }
+      else if (kind === 'satisfaction') {
+        if (this._lateRate > 0.12) { if (shorten) acts.push(shorten); if (addTrain) acts.push(addTrain); }
+        else { if (addTrain) acts.push(addTrain); if (expand) acts.push(expand); }
+        if (!acts.length) acts.push({ type: 'waitEvent', label: '记录反馈', routeId: '', station: '', sec: 0, cost: 0, note: '保持当前运营，持续观察' });
+      } else if (kind === 'crowd') { if (express) acts.push(express); if (expand) acts.push(expand); }
+      return acts.filter(Boolean).slice(0, 2);
+    }
+    _ticketText(kind, persona, name, route, ev, snap) {
+      const L = route ? LINE[route.lineId] : null;
+      const ln = L ? L.name : '';
+      const waitMin = Math.round((snap.headway || 480) / 60);
+      const q = (snap.queueTrains != null ? snap.queueTrains : 0).toFixed(1);
+      const load = snap.loadPct;
+      const late = Math.round((snap.lateRate || 0) * 100);
+      if (kind === 'headway') return '[' + persona.name + '] ' + name + '站等了 ' + waitMin + ' 分钟才来一班车，候车 ' + snap.waiting + ' 人（约 ' + q + ' 列车定员），发车间隔太长了，能不能加密？';
+      if (kind === 'addTrain') return '[' + persona.name + '] ' + name + '站候车约 ' + q + ' 列车定员' + (load >= 60 ? '，' + ln + '列车平均满载 ' + load + '%、每趟车都挤不上去' : '，间隔 ' + waitMin + ' 分钟仍排着长队') + '，建议加开车辆，不然高峰赶不上班。';
+      if (kind === 'platform') return '[' + persona.name + '] ' + name + '站候车 ' + snap.waiting + ' 人、站台负荷 ' + Math.round(snap.ratio * 100) + '%，列车来了也一下上不完，建议扩建站台。';
+      if (kind === 'delay') return '[' + persona.name + '] ' + ln + '最近晚点约 ' + late + '%，今天差点迟到，麻烦调整班次或补点车。';
+      if (kind === 'event') return '[' + persona.name + '] ' + (ev ? ev.title : '突发状况') + '期间' + name + '站候车 ' + snap.waiting + ' 人，运行明显变慢，请加车疏导。';
+      if (kind === 'satisfaction') return '[' + persona.name + '] 最近乘车体验不太稳定，满意度 ' + Math.round(this.sat) + '%' + (this._lateRate > 0.12 ? '，晚点有点多' : '，高峰候车太挤') + '，希望尽快改善。';
+      return '[' + persona.name + '] ' + name + '站一时涌入太多乘客（候车 ' + snap.waiting + ' 人），建议加开区间快车或扩建站台分流。';
+    }
+    _makeTicket(kind, name, route, ev, snap, force) {
+      const m = this.mail; if (!m) return null;
+      if (!Array.isArray(m.tickets)) m.tickets = [];
+      if (!m.stats) m.stats = { created: 0, resolved: 0, overdue: 0 };
+      if (!m.seq) m.seq = 1;
+      const lid = route ? route.lineId : '';
+      const key = kind + '|' + name + '|' + lid;
+      const actions = this._ticketActions(kind, name, route, ev);
+      if (!actions.length) return null;
+      const now = this.simTime;
+      let dup = null;
+      for (const t of m.tickets) {
+        if (t.status === 'resolved' || t.key !== key || now - Math.max(t.createdAt, t.repeatAt || 0) >= 6 * 3600) continue;
+        if (!dup || (t.repeatAt || t.createdAt) > (dup.repeatAt || dup.createdAt)) dup = t;
+      }
+      if (dup) {
+        dup.repeatAt = now;
+        dup.snap = snap; dup.actions = actions;
+        if (now - (dup.lastRepeatAt || -1e9) >= 1800) { dup.repeat = (dup.repeat || 0) + 1; dup.lastRepeatAt = now; }
+        if (dup.status === 'expired') { dup.status = 'open'; dup.createdAt = now; dup.dueAt = now + 6 * 3600; dup.escalation = ''; }
+        const diagTxt = '站务诊断：' + name + '候车 ' + snap.waiting + ' 人（约 ' + snap.queueTrains + ' 列车定员）' +
+          (route ? '，' + LINE[route.lineId].name + ' 间隔 ' + Math.round(snap.headway / 60) + ' 分、' + snap.trains + ' 列' + (snap.loadPct > 0 ? '、平均满载 ' + snap.loadPct + '%' : '') : '') +
+          (snap.lateRate > 0.03 ? '，晚点率 ' + Math.round(snap.lateRate * 100) + '%' : '') +
+          (ev ? '，受「' + ev.title + '」影响' : '') + '。';
+        dup.diagnosis = diagTxt;
+        dup.text = this._ticketText(kind, PERSONAS[dup.persona] || PERSONAS.commuter, name, route, ev, snap) + (dup.repeat > 0 ? '（已有 ' + (dup.repeat < 9 ? dup.repeat + 1 : '10+') + ' 位乘客反映）' : '');
+        return dup;
+      }
+      if (!force && now - (m.lastTicketAt == null ? -1e9 : m.lastTicketAt) < 600) return null;
+      const persona = this._personaFor(DEF[name], !!this.holidayInfo());
+      const diag = '站务诊断：' + name + '候车 ' + snap.waiting + ' 人（约 ' + snap.queueTrains + ' 列车定员）' +
+        (route ? '，' + LINE[route.lineId].name + ' 间隔 ' + Math.round(snap.headway / 60) + ' 分、' + snap.trains + ' 列' + (snap.loadPct > 0 ? '、平均满载 ' + snap.loadPct + '%' : '') : '') +
+        (snap.lateRate > 0.03 ? '，晚点率 ' + Math.round(snap.lateRate * 100) + '%' : '') +
+        (ev ? '，受「' + ev.title + '」影响' : '') + '。';
+      const tk = {
+        id: 'K' + (m.seq++), key, kind, persona,
+        text: this._ticketText(kind, PERSONAS[persona] || PERSONAS.commuter, name, route, ev, snap),
+        diagnosis: diag, snap, actions, actionType: '', actionLabel: '',
+        station: name, lineId: lid, routeId: route ? route.id : '', eventId: ev ? ev.id : '',
+        status: 'open', createdAt: now, createdDay: this.day, dueAt: now + 6 * 3600, checkAt: 0,
+        baseline: null, followUp: '', escalation: '', followUps: 0, repeat: 0,
+      };
+      m.tickets.push(tk);
+      if (m.tickets.length > 30) m.tickets.shift();
+      m.lastTicketAt = now; m.stats.created++;
+      (this._ticketNotices = this._ticketNotices || []).push({ type: 'new', id: tk.id, text: '乘客诉求 · ' + name + '站：' + tk.text });
+      return tk;
+    }
+    _diagnoseTickets() {
+      const m = this.mail; if (!m || !this.routes.some(r => !r.closed)) return;
+      const act = (this.events && this.events.active) || [];
+      // 1) 站点拥挤 / 间隔 / 运力 / 站台 / 事件扰动
+      const cands = [];
+      for (const name of this._builtList) {
+        const st = this.stations[name]; if (!st || !st.dests || !st.dests.length) continue;
+        const cap = this.capOf(name); const ratio = st.waiting / Math.max(1, cap);
+        if (st.waiting >= 180 || ratio > 0.70) cands.push({ name, ratio, waiting: st.waiting });
+      }
+      cands.sort((a, b) => b.waiting - a.waiting || b.ratio - a.ratio);
+      for (const c of cands.slice(0, 4)) {
+        const route = this._routeServing(c.name); const snap = this._ticketSnapshot(c.name, route);
+        const ev = act.find(e => (e.station && e.station === c.name) || (e.lineId && route && e.lineId === route.lineId) || e.kind === 'rain') || null;
+        let kind;
+        const minFeasible = route && route.trains.length ? Math.ceil(this.routeRoundTripSec(route) / route.trains.length / 60) * 60 : 480;
+        if (ev) kind = 'event';
+        else if (snap.pressure > 0.45 || c.waiting >= 350) {
+          if (route && snap.headway > 240 && snap.headway > minFeasible * 1.05) kind = 'headway';
+          else if (route && (snap.loadPct >= 80 || snap.trains <= 2 || minFeasible > snap.headway)) kind = 'addTrain';
+          else if (c.ratio > 0.65 && this.stations[c.name].platforms < P.maxPlatforms[DEF[c.name].tier]) kind = 'platform';
+          else kind = 'crowd';
+        } else if (c.waiting >= 220 && route && snap.headway > 300 && snap.headway > minFeasible * 1.05) kind = 'headway';
+        if (kind) { if (this._makeTicket(kind, c.name, route, ev, snap)) break; }
+      }
+      // 2) 突发延误（非拥挤站但晚点突出）
+      if ((this._ticketNotices || []).length < 3) {
+        for (const r of this.routes) {
+          if (r.closed || r.departCount <= 5) continue;
+          const lr = r.lateCount / Math.max(1, r.departCount);
+          if (lr < 0.18) continue;
+          const ev = act.find(e => e.lineId === r.lineId) || null;
+          if (ev) continue;
+          const L = LINE[r.lineId]; const name = L.stations[r.fromIdx];
+          const snap = this._ticketSnapshot(name, r);
+          if (this._makeTicket('delay', name, r, null, snap)) break;
+        }
+      }
+      // 3) 满意度问卷（每 4 游戏小时最多 1 次，满意度显著低于 82 时）
+      if (this.sat < 82 && this.simTime - (m.lastSurveyAt == null ? -1e9 : m.lastSurveyAt) >= 4 * 3600) {
+        const worst = this._builtList.length ? this._builtList[0] : '罗湖';
+        const route = this._routeServing(worst);
+        const snap = this._ticketSnapshot(worst, route);
+        if (this._makeTicket('satisfaction', worst, route, null, snap)) m.lastSurveyAt = this.simTime;
+      }
+    }
+    actTicket(id, idx) {
+      const tk = this.tickets().find(t => t.id === id);
+      if (!tk) return { ok: false, msg: '诉求不存在' };
+      if (tk.status === 'resolved') return { ok: false, msg: '该诉求已解决' };
+      const act = tk.actions && tk.actions[Number(idx) || 0];
+      if (!act) return { ok: false, msg: '暂无可执行处置' };
+      const route = act.routeId ? this.routeById[act.routeId] : null;
+      const baseline = this._ticketSnapshot(tk.station, this._routeServing(tk.station));
+      let res = { ok: true, msg: '' }, cost = 0;
+      if (act.type === 'headway') {
+        if (!route) return { ok: false, msg: '交路已不存在' };
+        if (!this.setRouteHeadway(route.id, act.sec)) return { ok: false, msg: '调整间隔失败' };
+        res.msg = this.routeName(route) + ' 间隔已缩至 ' + Math.round(act.sec / 60) + ' 分钟';
+      } else if (act.type === 'addTrain') {
+        if (!route) return { ok: false, msg: '交路已不存在' };
+        res = this.addTrain(route.id); if (!res.ok) return res;
+        cost = this.trainPrice(route.modelId, route.consist);
+        res.msg = '已为 ' + this.routeName(route) + ' 加开 1 列车';
+      } else if (act.type === 'expandPlatform') {
+        res = this.expandPlatform(act.station); if (!res.ok) return res;
+        cost = res.cost || 0; res.msg = res.msg;
+      } else if (act.type === 'openShortTurn') {
+        res = { ok: true, msg: '已前往区间快车设置，开通后自动回访', goto: 'shortturn' };
+      } else if (act.type === 'waitEvent') {
+        res = { ok: true, msg: '已记录反馈，事件结束后自动回访' };
+      } else return { ok: false, msg: '未知处置方式' };
+      tk.actionType = act.type; tk.actionLabel = act.label; tk.status = 'pending';
+      tk.baseline = baseline;
+      tk.checkAt = act.type === 'waitEvent' ? this.simTime + 1800 : this.simTime + 3600;
+      tk.dueAt = Math.max(tk.dueAt, tk.checkAt + 3600);
+      this.today.ticketsDone = (this.today.ticketsDone || 0) + 1;
+      (this._ticketNotices = this._ticketNotices || []).push({ type: 'act', id: tk.id, text: '诉求处置 · ' + tk.station + '：' + res.msg + (cost ? '（' + this._wan(cost) + '）' : '') });
+      return Object.assign({ cost }, res);
+    }
+    _updateTickets() {
+      const m = this.mail; if (!m || !Array.isArray(m.tickets)) return;
+      const now = this.simTime;
+      let changed = false;
+      for (const tk of m.tickets) {
+        if (tk.status === 'resolved' || tk.status === 'expired') continue;
+        if (tk.status === 'open') {
+          if (now > tk.dueAt) { tk.status = 'expired'; m.stats.overdue = (m.stats.overdue || 0) + 1; changed = true; }
+          continue;
+        }
+        if (tk.status !== 'pending' || now < tk.checkAt) continue;
+        const route = tk.routeId ? this.routeById[tk.routeId] : this._routeServing(tk.station);
+        const snap = this._ticketSnapshot(tk.station, route);
+        const base = tk.baseline || snap;
+        const drop = base.waiting - snap.waiting;
+        const evActive = (this.events && this.events.active || []).some(e => (e.station && e.station === tk.station) || (e.lineId && route && e.lineId === route.lineId) || e.kind === 'rain');
+        let ok = false;
+        if (tk.actionType === 'waitEvent') ok = !evActive && (snap.pressure < 0.50 || this.sat >= 85);
+        else if (tk.actionType === 'openShortTurn') ok = this.routes.some(r => !r.closed && r.service === 'shortturn' && route && r.lineId === route.lineId) && snap.pressure <= base.pressure + 0.05;
+        else {
+          const acted = (tk.actionType === 'headway' && snap.headway <= (tk.actions.find(a => a.type === 'headway') || {}).sec) ||
+            (tk.actionType === 'expandPlatform' && snap.platforms > base.platforms) ||
+            (tk.actionType === 'addTrain' && snap.trains > base.trains);
+          ok = (snap.pressure < 0.45 || drop >= Math.max(80, base.waiting * 0.3) || (acted && snap.pressure < base.pressure - 0.05)) && this.sat >= base.sat - 3;
+        }
+        if (ok) {
+          tk.status = 'resolved'; tk.followUp = '【回访】' + tk.station + '候车 ' + snap.waiting + ' 人（约 ' + snap.queueTrains + ' 列车定员），满意度 ' + Math.round(this.sat) + '%，乘客反馈已改善。';
+          const rw = clamp(Math.round(this._demandPotential() * 0.008 / 1000) * 1000, 2000, 20000);
+          this.cash += rw; this.today.subsidy += rw;
+          m.stats.resolved = (m.stats.resolved || 0) + 1;
+          if (!this.achv || !this.achv.stats) this.achv = this._blankAchv();
+          this.achv.stats.resolvedTickets = (this.achv.stats.resolvedTickets || 0) + 1;
+          this.achv.stats.bestResolvedSat = Math.max(this.achv.stats.bestResolvedSat || 0, this.sat);
+          this._mail('praise', tk.followUp + ' 服务口碑奖励 ' + this._wan(rw) + '。', { key: 'tkres:' + tk.id, station: tk.station });
+          (this._ticketNotices = this._ticketNotices || []).push({ type: 'resolved', id: tk.id, text: '诉求已解决 · ' + tk.station + '：' + tk.followUp + ' 奖励 ' + this._wan(rw) });
+        } else if (now > tk.dueAt || (tk.followUps || 0) >= 2) {
+          tk.status = 'expired'; m.stats.overdue = (m.stats.overdue || 0) + 1;
+          tk.escalation = '复查仍未达标，建议结合线路管理进一步调整运力或站台容量。';
+        } else {
+          tk.followUps = (tk.followUps || 0) + 1;
+          tk.checkAt = now + 3600;
+          const alt = tk.actions && tk.actions.find(a => a.type !== tk.actionType);
+          tk.escalation = alt ? '回访未达标：当前候车 ' + snap.waiting + ' 人（约 ' + snap.queueTrains + ' 列车定员），可尝试「' + alt.label + '」。' : '回访未达标：当前候车 ' + snap.waiting + ' 人（约 ' + snap.queueTrains + ' 列车定员），建议继续加密班次。';
+        }
+        changed = true;
+      }
+      if (changed) this._checkAchievements();
+    }
+
     /* ---------------- P1：瓶颈诊断 ---------------- */
     bottlenecks() {
       const stations = [];
@@ -1077,6 +1373,8 @@
       this._checkAchievements();
       this._updateEvents();
       this._updateMail();
+      if (this.simTime - (this._ticketCheckT == null ? -1e9 : this._ticketCheckT) >= 60) { this._ticketCheckT = this.simTime; this._updateTickets(); }
+      if (this.simTime - (this._ticketT == null ? -1e9 : this._ticketT) >= 60) { this._ticketT = this.simTime; this._diagnoseTickets(); }
     }
 
     /* ---------------- 交路 / 列车 ---------------- */
@@ -2015,7 +2313,8 @@
           trains: this.trains.map(t => ({ id: t.id, routeId: t.routeId, modelId: t.modelId, consist: t.consist, capacity: t.capacity, cur: t.cur, toIdx: t.toIdx, dir: t.dir, state: t.state, timer: t.timer, progress: t.progress, segId: t.segId, runTime: t.runTime, onboard: t.onboard, load: t.load })),
           stations: st, segs: sg, tasks: this.tasks, today: this.today, history: this.history,
           cumulative: this.cumulative, counters: this.counters, settings: this.settings, hourly: this.hourly, yearStats: this.yearStats, buildDir: this.buildDir || {},
-          daily: this.daily, achv: this.achv, ratings: this.ratings, events: this.events, mail: this.mail ? { feed: this.mail.feed, unread: this.mail.unread } : null,
+          daily: this.daily, achv: this.achv, ratings: this.ratings, events: this.events,
+          mail: this.mail ? { feed: this.mail.feed, unread: this.mail.unread, tickets: this.mail.tickets, stats: this.mail.stats, seq: this.mail.seq, lastTicketAt: this.mail.lastTicketAt, lastSurveyAt: this.mail.lastSurveyAt } : null,
         },
       });
     }
@@ -2230,7 +2529,32 @@
           this.mail.feed.push({ id: String(m.id || ('M' + (this.counters.mail++))), day: Math.max(1, int(m.day, this.day)), clock: String(m.clock || '00:00'), kind: ['complaint', 'praise', 'news', 'event'].indexOf(m.kind) >= 0 ? m.kind : 'news', text: m.text.slice(0, 300), station: String(m.station || ''), lineId: String(m.lineId || ''), read: !!m.read, t: num(m.t, 0) });
         }
         this.mail.unread = Math.min(99, Math.max(0, int(s.mail.unread, 0)));
+        this.mail.seq = Math.max(1, int(s.mail.seq, 1));
         for (const m of this.mail.feed) { const mm = /^M(\d+)$/.exec(m.id); if (mm) this.counters.mail = Math.max(this.counters.mail, Number(mm[1]) + 1); }
+        if (Array.isArray(s.mail.tickets)) {
+          for (const tk of s.mail.tickets.slice(-30)) {
+            if (!tk || typeof tk !== 'object' || typeof tk.text !== 'string' || !this.stations[tk.station]) continue;
+            this.mail.tickets.push({
+              id: String(tk.id || ('K' + (this.mail.seq++))), key: String(tk.key || ''),
+              kind: TICKET_KINDS.indexOf(tk.kind) >= 0 ? tk.kind : 'crowd', persona: PERSONAS[tk.persona] ? tk.persona : 'commuter',
+              text: tk.text.slice(0, 300), diagnosis: String(tk.diagnosis || '').slice(0, 300),
+              snap: (tk.snap && typeof tk.snap === 'object') ? tk.snap : this._ticketSnapshot(tk.station, null),
+              actions: Array.isArray(tk.actions) ? tk.actions.slice(0, 2) : [],
+              actionType: String(tk.actionType || ''), actionLabel: String(tk.actionLabel || ''),
+              station: String(tk.station), lineId: (typeof tk.lineId === 'string' && LINE[tk.lineId]) ? tk.lineId : '',
+              routeId: String(tk.routeId || ''), eventId: String(tk.eventId || ''),
+              status: ['open', 'pending', 'resolved', 'expired'].indexOf(tk.status) >= 0 ? tk.status : 'open',
+              createdAt: num(tk.createdAt, this.simTime), createdDay: Math.max(1, int(tk.createdDay, this.day)),
+              repeatAt: num(tk.repeatAt, 0), lastRepeatAt: num(tk.lastRepeatAt, -1e9), dueAt: num(tk.dueAt, this.simTime + 3600), checkAt: num(tk.checkAt, 0),
+              baseline: (tk.baseline && typeof tk.baseline === 'object') ? tk.baseline : null,
+              followUp: String(tk.followUp || '').slice(0, 300), escalation: String(tk.escalation || '').slice(0, 300),
+              followUps: Math.max(0, int(tk.followUps, 0)), repeat: Math.max(0, int(tk.repeat, 0)),
+            });
+            const kk = /^K(\d+)$/.exec(String(tk.id || '')); if (kk) this.mail.seq = Math.max(this.mail.seq, Number(kk[1]) + 1);
+          }
+          if (s.mail.stats && typeof s.mail.stats === 'object') this.mail.stats = { created: Math.max(0, int(s.mail.stats.created, 0)), resolved: Math.max(0, int(s.mail.stats.resolved, 0)), overdue: Math.max(0, int(s.mail.stats.overdue, 0)) };
+          this.mail.lastTicketAt = num(s.mail.lastTicketAt, -1e9); this.mail.lastSurveyAt = num(s.mail.lastSurveyAt, -1e9);
+        }
       }
       this.lastWeekly = null; this.lastMonthly = null; this.daily = null; this._dailyT = -1; this._holiDay = -1; this._holiCache = null; this._pendingRatingBonus = 0;
       if (s.daily && typeof s.daily === 'object' && s.daily.day === this.day && Array.isArray(s.daily.tasks) && s.daily.tasks.length) {

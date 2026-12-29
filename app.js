@@ -761,7 +761,7 @@
   const ui = {
     sheet: null, args: {}, selStation: '罗湖',
     dispatch: { model: 'a6', consist: 'std', dir: null, hw: 480, service: 'local' },
-    buildGrade: 80, segGrades: {}, modelTarget: 'dispatch', modelConsist: 'std', changeRouteId: null,
+    buildGrade: 80, segGrades: {}, modelTarget: 'dispatch', modelConsist: 'std', changeRouteId: null, mailFilter: 'all',
     autoOpen: false, autoArmed: false,
     newLine: { lineId: null, fromIdx: 0, toIdx: 1, model: 'a6', consist: 'std', hw: 480, service: 'local' },
     shortturn: { lineId: 'L1', period: 'am', fromIdx: 0, toIdx: 1, stops: [], model: 'a6', consist: 'std', hw: 300, touched: false, dirty: false },
@@ -1795,6 +1795,11 @@
       sig += '|' + (sim.events ? sim.events.log.length : 0);
       return sig;
     }
+    if (ui.sheet === 'mail') {
+      let sig = 'mail|' + ui.mailFilter + '|' + (sim.mail && sim.mail.feed ? sim.mail.feed.length : 0) + '|';
+      for (const t of (sim.tickets ? sim.tickets() : [])) sig += t.id + ':' + t.status + ':' + (t.repeat || 0) + ':' + Math.floor(Math.max(0, (t.checkAt || 0) - sim.simTime) / 60000) + ';';
+      return sig;
+    }
     if (ui.sheet !== 'routes' && ui.sheet !== 'shortturn') return '';
     let sig = ui.sheet + '|';
     for (const r of sim.routes) {
@@ -1804,7 +1809,7 @@
     return sig;
   }
   function refreshSheetLive(now) {
-    if (!ui.sheet || (ui.sheet !== 'routes' && ui.sheet !== 'shortturn' && ui.sheet !== 'tasks' && ui.sheet !== 'events')) return;
+    if (!ui.sheet || (ui.sheet !== 'routes' && ui.sheet !== 'shortturn' && ui.sheet !== 'tasks' && ui.sheet !== 'events' && ui.sheet !== 'mail')) return;
     if (now - _sheetSigAt < 600) return; _sheetSigAt = now;
     const sig = sheetLiveSig();
     if (sig && sig !== _sheetSig) renderSheet();
@@ -1868,10 +1873,63 @@
     return h;
   }
   const MAIL_META = { complaint: { ic: '😤', name: '投诉', cls: 'bad' }, praise: { ic: '👍', name: '点赞', cls: 'good' }, news: { ic: '📰', name: '播报', cls: 'blue' }, event: { ic: '⚠', name: '城市事件', cls: 'warn' } };
+  const TICKET_META = {
+    headway: { ic: '⏱', name: '间隔过长' }, addTrain: { ic: '🚃', name: '运力不足' },
+    platform: { ic: '🚉', name: '站台容量' }, delay: { ic: '🕒', name: '列车晚点' },
+    event: { ic: '⚡', name: '突发扰动' }, satisfaction: { ic: '📊', name: '满意度反馈' },
+    crowd: { ic: '👥', name: '大客流' },
+  };
+  const TICKET_STATUS = { open: { name: '待处理', cls: 'red' }, pending: { name: '处置中', cls: 'blue' }, resolved: { name: '已解决 ✓', cls: 'on' }, expired: { name: '待复查', cls: 'orange' } };
+  function ticketCard(t) {
+    const meta = TICKET_META[t.kind] || TICKET_META.crowd;
+    const st = TICKET_STATUS[t.status] || TICKET_STATUS.open;
+    const when = sim.dateString(t.createdDay || sim.day).slice(5) + ' ' + sim.hhmm((21600 + (t.createdAt || 0)) % 86400);
+    let h = '<div class="card tk-card tk-' + t.status + '">' +
+      '<div class="card-row"><div class="card-name"><span class="tk-ic">' + meta.ic + '</span>' + esc(meta.name) + ' · ' + esc(t.station) + '</div><span class="pill ' + st.cls + '">' + st.name + '</span></div>' +
+      '<div class="meta" style="margin:2px 0 6px">' + when + (t.repeat > 0 ? ' · ' + (t.repeat < 9 ? t.repeat + 1 : '10+') + ' 位乘客反映' : '') + '</div>' +
+      '<div class="tk-text">' + esc(t.text) + '</div>' +
+      '<details class="tk-diag"><summary>站务诊断依据</summary><div class="tk-diag-body">' + esc(t.diagnosis || '') + '</div></details>';
+    if (t.status === 'resolved') {
+      h += '<div class="tk-res">' + esc(t.followUp || '') + '</div>';
+    } else {
+      if (t.status === 'pending') {
+        h += '<div class="tk-pending">已执行「' + esc(t.actionLabel || t.actionType || '处置') + '」 · 约 ' + fmtDur(Math.max(0, (t.checkAt || 0) - sim.simTime)) + '后回访</div>';
+        if (t.escalation) h += '<div class="tk-esc">' + esc(t.escalation) + '</div>';
+      } else if (t.escalation) h += '<div class="tk-esc">' + esc(t.escalation) + '</div>';
+      const pool = t.status === 'pending'
+        ? (t.escalation ? (t.actions || []).map((a, i) => ({ a, i })).filter(x => x.a.type !== t.actionType) : [])
+        : (t.actions || []).map((a, i) => ({ a, i }));
+      const acts = pool.map(({ a, i }, k) => {
+        const can = a.type === 'headway' || a.type === 'openShortTurn' || a.type === 'waitEvent' || (a.cost || 0) <= sim.cash;
+        const cost = a.cost > 0 ? ' <small>(' + money(a.cost) + ')</small>' : '';
+        const lb = t.status === 'pending' ? '追加处置：' + a.label : a.label;
+        return '<button class="btn ' + (k === 0 ? 'soft' : 'ghost') + ' small" data-act="ticket-act" data-id="' + esc(t.id) + '" data-idx="' + i + '"' + (can ? '' : ' disabled') + '>' + esc(lb) + cost + '</button>';
+      }).join('');
+      if (acts) h += '<div class="tk-acts">' + acts + '</div>';
+    }
+    let go = '';
+    if (t.station && sim.stations[t.station] && sim.stations[t.station].built) go = '<button class="btn ghost small" data-act="ticket-go" data-station="' + esc(t.station) + '">前往 ' + esc(t.station) + '</button>';
+    else if (t.lineId) go = '<button class="btn ghost small" data-act="ticket-go" data-line="' + esc(t.lineId) + '">查看线路</button>';
+    h += '<div class="btn-row">' + go + '</div></div>';
+    return h;
+  }
   function renderMail() {
     const feed = sim.readMail();
-    let h = '<div class="sheet-sub">来自乘客与站务的实时声音 · 共 ' + feed.length + ' 条 · 点「前往」可直达对应车站或线路</div>';
-    if (!feed.length) return h + '<div class="empty">暂无来信。发车、新站开通、站台拥挤或城市事件发生时，这里会出现播报。</div>';
+    const ts = sim.tickets ? sim.tickets().slice().reverse() : [];
+    const st = sim.ticketStats ? sim.ticketStats() : { open: 0, pending: 0, resolved: 0, expired: 0, resolvedTotal: 0 };
+    const flt = ui.mailFilter || 'all';
+    let h = '<div class="sheet-sub">乘客诉求工单 · 系统诊断根因，一键处置并跟踪回访 · 累计妥善解决 ' + st.resolvedTotal + ' 条</div>';
+    h += '<div class="card"><div class="card-row"><div class="card-name">服务台概览</div><span class="pill ' + (st.open > 0 ? 'red' : 'on') + '">待处理 ' + st.open + ' · 处置中 ' + st.pending + '</span></div>' +
+      '<div class="meta">已解决 ' + st.resolved + ' · 待复查 ' + st.expired + ' · 当前诉求按根因自动生成，处置后 1 小时回访效果</div>' +
+      '<div class="chips" style="margin-top:8px">' +
+      [['all', '全部 ' + st.total], ['open', '待处理 ' + st.open], ['pending', '处置中 ' + st.pending], ['resolved', '已解决 ' + st.resolved], ['expired', '待复查 ' + st.expired]]
+        .map(([k, lb]) => '<button class="chip' + (flt === k ? ' active' : '') + '" data-act="mail-filter" data-id="' + k + '">' + lb + '</button>').join('') +
+      '</div></div>';
+    const shown = flt === 'all' ? ts : ts.filter(t => t.status === flt);
+    if (shown.length) for (const t of shown) h += ticketCard(t);
+    else h += '<div class="empty">' + (ts.length ? '该状态下暂无诉求。' : '暂无乘客诉求。站台拥挤、发车间隔过长、晚点或突发事件时会自动生成可处置工单。') + '</div>';
+    h += '<div class="sec">消息与播报 · ' + feed.length + ' 条</div>';
+    if (!feed.length) h += '<div class="empty">暂无播报。发车、新站开通或城市事件发生时会出现在这里。</div>';
     const list = feed.slice(-16).reverse();
     for (const m of list) {
       const mm = MAIL_META[m.kind] || MAIL_META.news;
@@ -2779,7 +2837,16 @@
         if (res.ok) { sim.save(); toast('已更换为：' + res.task.title); renderSheet(); } else toast(res.msg || '暂无可替换任务');
         break;
       }
-      case 'mail-go': {
+      case 'mail-filter': ui.mailFilter = id || 'all'; renderSheet(); break;
+      case 'ticket-act': {
+        const r = sim.actTicket(el.dataset.id, el.dataset.idx);
+        if (!r.ok) { toast(r.msg || '无法执行该处置'); break; }
+        sim.save();
+        notify('诉求处置 · ' + r.msg, 2600, 'task');
+        if (r.goto) openSheet(r.goto); else renderSheet();
+        break;
+      }
+      case 'mail-go': case 'ticket-go': {
         const stn = el.dataset.station, lid = el.dataset.line;
         if (stn && ST[stn] && sim.stations[stn] && sim.stations[stn].built) openDispatch(stn);
         else if (lid && sim.line(lid)) openSheet('routes');
@@ -2957,10 +3024,12 @@
   function syncNewsBtn() {
     const btn = $('newsBtn'); if (!btn) return;
     const n = (sim.mail && sim.mail.feed) ? sim.mail.feed.length : 0; const un = sim.mail ? (sim.mail.unread || 0) : 0;
-    const sig = n + '|' + un; if (sig === _newsSig) return; _newsSig = sig;
-    if (!n) { btn.hidden = true; return; }
+    const openTk = sim.ticketStats ? sim.ticketStats().open : 0;
+    const sig = n + '|' + un + '|' + openTk; if (sig === _newsSig) return; _newsSig = sig;
+    if (!n && !openTk) { btn.hidden = true; return; }
     btn.hidden = false;
     btn.classList.toggle('has-new', un > 0);
+    btn.classList.toggle('has-ticket', openTk > 0);
     const cnt = $('newsCount'); if (cnt) { cnt.hidden = un <= 0; cnt.textContent = un > 99 ? '99+' : String(un); }
     const lb = $('newsLabel'); if (lb) lb.textContent = un > 0 ? '新来信' : '乘客来信';
   }
@@ -3049,6 +3118,10 @@
     if (enn && enn.length) for (const e0 of enn) notify(e0.text, 3400, e0.type === 'start' ? 'event' : (e0.success ? 'eventDone' : 'eventFail'));
     const mn = sim.consumeMailNotices ? sim.consumeMailNotices() : null;
     if (mn && mn.length) { if (mn.some(m => m.kind === 'complaint' || m.kind === 'event' || m.kind === 'news')) AudioBox.sfx('mail'); }
+    const tkn = sim.consumeTicketNotices ? sim.consumeTicketNotices() : null;
+    if (tkn && tkn.length) for (const tn0 of tkn) {
+      if (tn0.type === 'new' || tn0.type === 'resolved' || tn0.type === 'act') notify(tn0.text, tn0.type === 'resolved' ? 3400 : 2800, tn0.type === 'new' ? 'mail' : 'task');
+    }
     refreshSheetLive(now);
     updateHud();
     draw();
