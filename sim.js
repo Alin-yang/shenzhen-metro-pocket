@@ -4,6 +4,7 @@
   const D = (typeof module !== 'undefined' && module.exports) ? require('./data.js') : root.MetroData;
   const P = D.PARAMS;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const toInt = (v, d) => { const n = (typeof v === 'number') ? v : Number(v); return Number.isFinite(n) ? Math.round(n) : d; };
   const LINE = {}; D.LINES.forEach(l => { LINE[l.id] = l; });
   const DEF = D.STATIONS;
   const MODEL = {}; D.TRAINS.forEach(t => { MODEL[t.id] = t; });
@@ -75,7 +76,7 @@
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-29d';
+      this.build = '2026-12-29e';
       this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
@@ -622,7 +623,8 @@
     }
     waitNextWindow(route) {
       if (route.service === 'shortturn' && Array.isArray(route.runWindow) && route.runWindow.length === 2) {
-        const start = route.runWindow[0], daySec = this.serviceSec() % 86400;
+        const start = route.runWindow[0], end = route.runWindow[1], daySec = this.serviceSec() % 86400;
+        if (daySec >= start && daySec <= end) return 1; // 当前就在运行时段内：1 秒后即可发车
         return Math.max(1, daySec < start ? start - daySec : 86400 - daySec + start);
       }
       return this.waitNextService(route.lineId, 1);
@@ -929,9 +931,12 @@
     }
     setShortTurn(routeId, o) {
       const r = this.routeById[routeId]; if (!r || r.closed) return { ok: false, msg: '交路不存在' };
-      const L = LINE[r.lineId];
-      const a = Math.min(Math.max(0, int(o.fromIdx, r.fromIdx)), r.toIdx);
-      const b = Math.max(a + 1, Math.min(L.stations.length - 1, int(o.toIdx, r.toIdx)));
+      const L = LINE[r.lineId]; o = o || {};
+      const lastIdx = L.stations.length - 1;
+      let a = Math.max(0, Math.min(lastIdx - 1, toInt(o.fromIdx, r.fromIdx)));
+      let b = Math.max(0, Math.min(lastIdx, toInt(o.toIdx, r.toIdx)));
+      if (a > b) { const t = a; a = b; b = t; }
+      if (a === b) { if (b < lastIdx) b++; else a--; }
       for (let i = a; i < b; i++) { const sg = this.segs[r.lineId + ':' + i]; if (!sg || !sg.built || sg.closed) return { ok: false, msg: '所选区间尚未铺通' }; }
       const w = SHORT_WINDOWS[o.period] || SHORT_WINDOWS.am;
       let stops = Array.isArray(o.stops) ? o.stops.filter(x => Number.isInteger(x) && x >= a && x <= b).sort((x, y) => x - y) : [];

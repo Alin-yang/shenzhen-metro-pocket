@@ -1585,13 +1585,16 @@
     const editing = st.editRouteId ? sim.route(st.editRouteId) : null;
     if (editing) {
       st.lineId = editing.lineId;
-      st.period = editing.runWindow && editing.runWindow[0] === 61200 ? 'pm' : (editing.runWindow && editing.runWindow[0] === 21600 ? 'all' : 'am');
-      if (!st.touched) {
+      if (st._editId !== editing.id) {
+        // 进入编辑模式仅首次从既有交路载入配置；之后保留玩家在当前面板里的修改（如切换晚高峰）
+        st._editId = editing.id;
+        st.period = editing.runWindow && editing.runWindow[0] === 61200 ? 'pm' : (editing.runWindow && editing.runWindow[0] === 21600 ? 'all' : 'am');
         st.fromIdx = editing.fromIdx; st.toIdx = editing.toIdx;
         st.stops = (editing.customStops || editing._stops || []).slice();
         st.hw = editing.headway; st.model = editing.modelId; st.consist = editing.consist;
+        st._line = st.lineId; st._period = st.period; st.touched = true;
       }
-    } else st.editRouteId = null;
+    } else { st.editRouteId = null; st._editId = ''; }
     const ids = [];
     for (const L of D.LINES) { let n = 0; for (const nm of L.stations) if (sim.stations[nm].built) n++; if (n >= 2) ids.push(L.id); }
     if (!ids.length) return '<div class="empty">还没有可运行的线路，先到「建设」铺轨</div>';
@@ -1627,9 +1630,13 @@
     const can = editing ? unlocked : (unlocked && sim.cash >= price);
 
     let h = '<div class="sheet-sub">早/晚高峰只在客流量大的站之间往返，跳过低客流站以缩短周转、集中运力；系统按潮汐客流推荐，站点可自由勾选。</div>';
-    h += '<div class="sec">选择线路</div><div class="chips">';
-    for (const id of ids) { const l = sim.line(id); h += '<button class="chip ' + (st.lineId === id ? 'on' : '') + '" data-act="st-line" data-id="' + id + '"><span class="dot" style="background:' + l.color + '"></span>' + l.name + ' ' + l.nick + '</button>'; }
-    h += '</div>';
+    if (editing) {
+      h += '<div class="card" style="margin-bottom:4px"><div class="card-row"><div class="card-name">' + lineTag(st.lineId) + ' ' + esc(L.name) + ' ' + esc(L.nick) + ' · ' + esc(sim.routeName(editing)) + '</div><span class="pill blue">编辑中</span></div><div class="meta">修改运行时段、折返区间、停靠站或发车间隔后点下方「保存区间快车设置」；编辑中不可更换线路。</div></div>';
+    } else {
+      h += '<div class="sec">选择线路</div><div class="chips">';
+      for (const id of ids) { const l = sim.line(id); h += '<button class="chip ' + (st.lineId === id ? 'on' : '') + '" data-act="st-line" data-id="' + id + '"><span class="dot" style="background:' + l.color + '"></span>' + l.name + ' ' + l.nick + '</button>'; }
+      h += '</div>';
+    }
     h += '<div class="sec">运行时段</div><div class="chips">';
     for (const k of ['am', 'pm', 'all']) h += '<button class="chip ' + (st.period === k ? 'on' : '') + '" data-act="st-period" data-id="' + k + '">' + sim.shortTurnRecommend(st.lineId, k).label + '</button>';
     h += '</div>';
@@ -1942,7 +1949,7 @@
       }
       case 'edit-shortturn': {
         const r = sim.route(id); if (!r) break;
-        ui.shortturn.editRouteId = r.id; ui.shortturn.touched = false;
+        ui.shortturn.editRouteId = r.id; ui.shortturn._editId = ''; ui.shortturn.touched = false;
         openSheet('shortturn'); break;
       }
       case 'st-cancel-edit': ui.shortturn.editRouteId = null; ui.shortturn.touched = false; openSheet('routes'); break;
@@ -1963,15 +1970,17 @@
       case 'st-hw': ui.shortturn.hw = Number(id); ui.shortturn.touched = true; renderSheet(); break;
       case 'st-create': {
         const st = ui.shortturn; let res;
-        if (st.editRouteId) {
-          res = sim.setShortTurn(st.editRouteId, { fromIdx: st.fromIdx, toIdx: st.toIdx, stops: st.stops, period: st.period });
-          if (res.ok) sim.setRouteHeadway(st.editRouteId, st.hw);
-        } else {
-          const rec = sim.shortTurnRecommend(st.lineId, st.period);
-          res = sim.createRoute({ lineId: st.lineId, fromIdx: st.fromIdx, toIdx: st.toIdx, modelId: st.model, consist: st.consist, headway: st.hw, service: 'shortturn', customStops: st.stops, runWindow: rec ? rec.window : [25200, 34200] });
-        }
-        if (res.ok) { sim.save(); toast(res.msg, 1800); st.editRouteId = null; st.touched = false; openSheet('routes'); updateHud(); }
-        else toast(res.msg);
+        try {
+          if (st.editRouteId) {
+            res = sim.setShortTurn(st.editRouteId, { fromIdx: st.fromIdx, toIdx: st.toIdx, stops: st.stops, period: st.period });
+            if (res.ok) sim.setRouteHeadway(st.editRouteId, st.hw);
+          } else {
+            const rec = sim.shortTurnRecommend(st.lineId, st.period);
+            res = sim.createRoute({ lineId: st.lineId, fromIdx: st.fromIdx, toIdx: st.toIdx, modelId: st.model, consist: st.consist, headway: st.hw, service: 'shortturn', customStops: st.stops, runWindow: rec ? rec.window : [25200, 34200] });
+          }
+        } catch (err) { console.error(err); res = { ok: false, msg: '保存失败：' + ((err && err.message) || err) }; }
+        if (res && res.ok) { sim.save(); toast(res.msg, 1800); st.editRouteId = null; st._editId = ''; st.touched = false; openSheet('routes'); updateHud(); }
+        else toast((res && res.msg) || '保存失败');
         break;
       }
       case 'open-models': ui.modelTarget = ui.sheet === 'newline' ? 'newline' : (ui.sheet === 'shortturn' ? 'shortturn' : 'dispatch'); ui.modelConsist = ui.modelTarget === 'newline' ? ui.newLine.consist : (ui.modelTarget === 'shortturn' ? ui.shortturn.consist : ui.dispatch.consist); openSheet('models'); break;

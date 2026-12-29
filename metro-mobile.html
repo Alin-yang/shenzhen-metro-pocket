@@ -510,6 +510,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   const D = (typeof module !== 'undefined' && module.exports) ? require('./data.js') : root.MetroData;
   const P = D.PARAMS;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const toInt = (v, d) => { const n = (typeof v === 'number') ? v : Number(v); return Number.isFinite(n) ? Math.round(n) : d; };
   const LINE = {}; D.LINES.forEach(l => { LINE[l.id] = l; });
   const DEF = D.STATIONS;
   const MODEL = {}; D.TRAINS.forEach(t => { MODEL[t.id] = t; });
@@ -581,7 +582,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-29d';
+      this.build = '2026-12-29e';
       this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
@@ -1128,7 +1129,8 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     }
     waitNextWindow(route) {
       if (route.service === 'shortturn' && Array.isArray(route.runWindow) && route.runWindow.length === 2) {
-        const start = route.runWindow[0], daySec = this.serviceSec() % 86400;
+        const start = route.runWindow[0], end = route.runWindow[1], daySec = this.serviceSec() % 86400;
+        if (daySec >= start && daySec <= end) return 1; // 当前就在运行时段内：1 秒后即可发车
         return Math.max(1, daySec < start ? start - daySec : 86400 - daySec + start);
       }
       return this.waitNextService(route.lineId, 1);
@@ -1435,9 +1437,12 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     }
     setShortTurn(routeId, o) {
       const r = this.routeById[routeId]; if (!r || r.closed) return { ok: false, msg: '交路不存在' };
-      const L = LINE[r.lineId];
-      const a = Math.min(Math.max(0, int(o.fromIdx, r.fromIdx)), r.toIdx);
-      const b = Math.max(a + 1, Math.min(L.stations.length - 1, int(o.toIdx, r.toIdx)));
+      const L = LINE[r.lineId]; o = o || {};
+      const lastIdx = L.stations.length - 1;
+      let a = Math.max(0, Math.min(lastIdx - 1, toInt(o.fromIdx, r.fromIdx)));
+      let b = Math.max(0, Math.min(lastIdx, toInt(o.toIdx, r.toIdx)));
+      if (a > b) { const t = a; a = b; b = t; }
+      if (a === b) { if (b < lastIdx) b++; else a--; }
       for (let i = a; i < b; i++) { const sg = this.segs[r.lineId + ':' + i]; if (!sg || !sg.built || sg.closed) return { ok: false, msg: '所选区间尚未铺通' }; }
       const w = SHORT_WINDOWS[o.period] || SHORT_WINDOWS.am;
       let stops = Array.isArray(o.stops) ? o.stops.filter(x => Number.isInteger(x) && x >= a && x <= b).sort((x, y) => x - y) : [];
@@ -3774,13 +3779,16 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     const editing = st.editRouteId ? sim.route(st.editRouteId) : null;
     if (editing) {
       st.lineId = editing.lineId;
-      st.period = editing.runWindow && editing.runWindow[0] === 61200 ? 'pm' : (editing.runWindow && editing.runWindow[0] === 21600 ? 'all' : 'am');
-      if (!st.touched) {
+      if (st._editId !== editing.id) {
+        // 进入编辑模式仅首次从既有交路载入配置；之后保留玩家在当前面板里的修改（如切换晚高峰）
+        st._editId = editing.id;
+        st.period = editing.runWindow && editing.runWindow[0] === 61200 ? 'pm' : (editing.runWindow && editing.runWindow[0] === 21600 ? 'all' : 'am');
         st.fromIdx = editing.fromIdx; st.toIdx = editing.toIdx;
         st.stops = (editing.customStops || editing._stops || []).slice();
         st.hw = editing.headway; st.model = editing.modelId; st.consist = editing.consist;
+        st._line = st.lineId; st._period = st.period; st.touched = true;
       }
-    } else st.editRouteId = null;
+    } else { st.editRouteId = null; st._editId = ''; }
     const ids = [];
     for (const L of D.LINES) { let n = 0; for (const nm of L.stations) if (sim.stations[nm].built) n++; if (n >= 2) ids.push(L.id); }
     if (!ids.length) return '<div class="empty">还没有可运行的线路，先到「建设」铺轨</div>';
@@ -3816,9 +3824,13 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     const can = editing ? unlocked : (unlocked && sim.cash >= price);
 
     let h = '<div class="sheet-sub">早/晚高峰只在客流量大的站之间往返，跳过低客流站以缩短周转、集中运力；系统按潮汐客流推荐，站点可自由勾选。</div>';
-    h += '<div class="sec">选择线路</div><div class="chips">';
-    for (const id of ids) { const l = sim.line(id); h += '<button class="chip ' + (st.lineId === id ? 'on' : '') + '" data-act="st-line" data-id="' + id + '"><span class="dot" style="background:' + l.color + '"></span>' + l.name + ' ' + l.nick + '</button>'; }
-    h += '</div>';
+    if (editing) {
+      h += '<div class="card" style="margin-bottom:4px"><div class="card-row"><div class="card-name">' + lineTag(st.lineId) + ' ' + esc(L.name) + ' ' + esc(L.nick) + ' · ' + esc(sim.routeName(editing)) + '</div><span class="pill blue">编辑中</span></div><div class="meta">修改运行时段、折返区间、停靠站或发车间隔后点下方「保存区间快车设置」；编辑中不可更换线路。</div></div>';
+    } else {
+      h += '<div class="sec">选择线路</div><div class="chips">';
+      for (const id of ids) { const l = sim.line(id); h += '<button class="chip ' + (st.lineId === id ? 'on' : '') + '" data-act="st-line" data-id="' + id + '"><span class="dot" style="background:' + l.color + '"></span>' + l.name + ' ' + l.nick + '</button>'; }
+      h += '</div>';
+    }
     h += '<div class="sec">运行时段</div><div class="chips">';
     for (const k of ['am', 'pm', 'all']) h += '<button class="chip ' + (st.period === k ? 'on' : '') + '" data-act="st-period" data-id="' + k + '">' + sim.shortTurnRecommend(st.lineId, k).label + '</button>';
     h += '</div>';
@@ -4131,7 +4143,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       }
       case 'edit-shortturn': {
         const r = sim.route(id); if (!r) break;
-        ui.shortturn.editRouteId = r.id; ui.shortturn.touched = false;
+        ui.shortturn.editRouteId = r.id; ui.shortturn._editId = ''; ui.shortturn.touched = false;
         openSheet('shortturn'); break;
       }
       case 'st-cancel-edit': ui.shortturn.editRouteId = null; ui.shortturn.touched = false; openSheet('routes'); break;
@@ -4152,15 +4164,17 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       case 'st-hw': ui.shortturn.hw = Number(id); ui.shortturn.touched = true; renderSheet(); break;
       case 'st-create': {
         const st = ui.shortturn; let res;
-        if (st.editRouteId) {
-          res = sim.setShortTurn(st.editRouteId, { fromIdx: st.fromIdx, toIdx: st.toIdx, stops: st.stops, period: st.period });
-          if (res.ok) sim.setRouteHeadway(st.editRouteId, st.hw);
-        } else {
-          const rec = sim.shortTurnRecommend(st.lineId, st.period);
-          res = sim.createRoute({ lineId: st.lineId, fromIdx: st.fromIdx, toIdx: st.toIdx, modelId: st.model, consist: st.consist, headway: st.hw, service: 'shortturn', customStops: st.stops, runWindow: rec ? rec.window : [25200, 34200] });
-        }
-        if (res.ok) { sim.save(); toast(res.msg, 1800); st.editRouteId = null; st.touched = false; openSheet('routes'); updateHud(); }
-        else toast(res.msg);
+        try {
+          if (st.editRouteId) {
+            res = sim.setShortTurn(st.editRouteId, { fromIdx: st.fromIdx, toIdx: st.toIdx, stops: st.stops, period: st.period });
+            if (res.ok) sim.setRouteHeadway(st.editRouteId, st.hw);
+          } else {
+            const rec = sim.shortTurnRecommend(st.lineId, st.period);
+            res = sim.createRoute({ lineId: st.lineId, fromIdx: st.fromIdx, toIdx: st.toIdx, modelId: st.model, consist: st.consist, headway: st.hw, service: 'shortturn', customStops: st.stops, runWindow: rec ? rec.window : [25200, 34200] });
+          }
+        } catch (err) { console.error(err); res = { ok: false, msg: '保存失败：' + ((err && err.message) || err) }; }
+        if (res && res.ok) { sim.save(); toast(res.msg, 1800); st.editRouteId = null; st._editId = ''; st.touched = false; openSheet('routes'); updateHud(); }
+        else toast((res && res.msg) || '保存失败');
         break;
       }
       case 'open-models': ui.modelTarget = ui.sheet === 'newline' ? 'newline' : (ui.sheet === 'shortturn' ? 'shortturn' : 'dispatch'); ui.modelConsist = ui.modelTarget === 'newline' ? ui.newLine.consist : (ui.modelTarget === 'shortturn' ? ui.shortturn.consist : ui.dispatch.consist); openSheet('models'); break;
