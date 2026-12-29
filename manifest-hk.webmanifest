@@ -1,0 +1,25 @@
+{
+  "name": "口袋地铁 · 中国香港",
+  "short_name": "口袋地铁",
+  "description": "港铁真实线网经营调度小游戏，支持云端存档码同步",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#e9f1f9",
+  "theme_color": "#e9f1f9",
+  "start_url": "./index.html?sharecode=6THVQDCVBF",
+  "scope": "./",
+  "icons": [
+    {
+      "src": "icon-hk-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-hk-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

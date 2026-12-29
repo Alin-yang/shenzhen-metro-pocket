@@ -1,8 +1,8 @@
 /* 城市注册表：全局解锁顺序由玩家决定，工程上线顺序由易到难 */
 (function (root) {
   'use strict';
-  const NODE_FILE = { sz: '../data.js', cd: './chengdu.js', gz: './guangzhou.js', bj: './beijing.js', sh: './shanghai.js' };
-  const BROWSER_KEY = { sz: 'MetroData', cd: 'MetroDataChengdu', gz: 'MetroDataGuangzhou', bj: 'MetroDataBeijing', sh: 'MetroDataShanghai' };
+  const NODE_FILE = { sz: '../data.js', cd: './chengdu.js', gz: './guangzhou.js', bj: './beijing.js', sh: './shanghai.js', hk: './hongkong.js' };
+  const BROWSER_KEY = { sz: 'MetroData', cd: 'MetroDataChengdu', gz: 'MetroDataGuangzhou', bj: 'MetroDataBeijing', sh: 'MetroDataShanghai', hk: 'MetroDataHongKong' };
   const get = (b, n) => {
     if (typeof require !== 'undefined' && module.exports) return NODE_FILE[n] ? require(NODE_FILE[n]) : null;
     return BROWSER_KEY[n] ? b[BROWSER_KEY[n]] : null;
@@ -12,13 +12,14 @@
   const gz = get(root, 'gz') || root.MetroDataGuangzhou;
   const bj = get(root, 'bj') || root.MetroDataBeijing;
   const sh = get(root, 'sh') || root.MetroDataShanghai;
+  const hk = get(root, 'hk') || root.MetroDataHongKong;
   const CITIES = [
     { id: 'sz', name: '深圳', logoName: '深圳地铁', accent: '#1f9944', data: sz, ready: !!sz },
     { id: 'cd', name: '成都', logoName: '成都地铁', accent: '#0068B7', data: cd, ready: !!cd },
     { id: 'bj', name: '北京', logoName: '北京地铁', accent: '#007BAC', data: bj, ready: !!bj },
     { id: 'sh', name: '上海', logoName: '上海地铁', accent: '#E4002B', data: sh, ready: !!sh },
     { id: 'gz', name: '广州', logoName: '广州地铁', accent: '#E60012', data: gz, ready: !!gz },
-    { id: 'hk', name: '中国香港', logoName: '港铁', accent: '#8C1D40', ready: false },
+    { id: 'hk', name: '中国香港', logoName: '港铁', accent: '#8C1D40', data: hk, ready: !!hk },
   ];
   function cityKeys(id) {
     if (id === 'sz') return {
