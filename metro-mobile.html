@@ -667,7 +667,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
 
   <div class="toast" id="toast"></div>
 </div>
-<script src="vendor/workbuddy-cloud-sdk.js?v=20261229p"></script>
+<script src="vendor/workbuddy-cloud-sdk.js?v=20261229q"></script>
 <script>
 /* 深圳地铁运营模拟 · 口袋地铁数据（官方线网，生成于 2026-12-28）
  * 线号/别名/标志色/站序来源：深圳市交通运输局、深圳地铁官网、百度百科；坐标仅用于示意。
@@ -828,7 +828,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-29p';
+      this.build = '2026-12-29q';
       this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
@@ -891,9 +891,10 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       this.lastWeekly = null; this.lastMonthly = null; this.daily = null;
       this._dailyT = -1; this._holiDay = -1; this._holiCache = null; this._pendingRatingBonus = 0;
       this._ticketT = -1e9; this._ticketCheckT = -1e9;
+      this.realClock = 0; // 真实经过秒数：与游戏倍速解耦，用于消息产出限速
       this._newDaily(1);
       this._checkAchievements();
-      this._weatherNotices = [];
+      this._weatherNotices = []; this._mailNotices = []; this._ticketNotices = [];
       this.weather = this._makeWeather('clear', { dur: 4 * 3600, source: 'random' });
       if (!skipSave) { this._allowDowngrade = true; this._saveStore(); this._allowDowngrade = false; }
     }
@@ -905,7 +906,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       return { unlocked: {}, stats: { bestBoarded: 0, bestStationServed: 0, bestRevenue: 0, bestProfit: 0, noLateStreak: 0, satStreak: 0, stTotal: 0, expandTotal: 0, buildTotal: 0, firstRunDay: 0, resolvedTickets: 0, bestResolvedSat: 0 } };
     }
     _blankEvents() { return { active: [], log: [], nextDay: 2, nextAt: 3600, seed: 20260101 }; }
-    _blankMail() { return { feed: [], unread: 0, lastByKey: {}, lastAutoAt: -1e9, tickets: [], stats: { created: 0, resolved: 0, overdue: 0 }, seq: 1 }; }
+    _blankMail() { return { feed: [], unread: 0, lastByKey: {}, lastAutoAt: -1e9, lastAutoReal: -1e9, lastTicketReal: -1e9, tickets: [], stats: { created: 0, resolved: 0, overdue: 0 }, seq: 1 }; }
     _blankYear(year) {
       return { year: year, days: 0, boarded: 0, alighted: 0, generated: 0, denied: 0, revenue: 0, cost: 0, subsidy: 0, invest: 0, satSum: 0, peakBoard: 0, peakDay: 0, peakDate: '' };
     }
@@ -1846,12 +1847,21 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       m.feed.push(item); if (m.feed.length > 40) m.feed.shift();
       m.unread = Math.min(99, (m.unread || 0) + 1);
       if (m.lastByKey) m.lastByKey[key] = now;
-      (this._mailNotices = this._mailNotices || []).push(item);
+      this._pushNotice('_mailNotices', item);
+    }
+    // 通知队列按现实产出限速：最多 3 条，超出合并为摘要，避免高倍速刷屏
+    _pushNotice(field, item) {
+      const list = this[field] || (this[field] = []);
+      if (list.length < 3) { list.push(item); return; }
+      const sum = list.find(x => x && x.summary);
+      if (sum) sum.count = (sum.count || 0) + 1;
+      else list.push({ summary: true, count: 1, text: '另有更多播报已合并，可在乘客来信中查看' });
     }
     _updateMail() {
       const m = this.mail; if (!m) return;
-      // 自动播报（拥挤 / 晚点 / 点赞）做节流：每 2 游戏小时最多一批，同类同站 6 小时冷却
-      const autoOk = this.simTime - (m.lastAutoAt == null ? -1e9 : m.lastAutoAt) >= 7200;
+      // 自动播报（拥挤 / 晚点 / 点赞）双重节流：2 游戏小时 + 2.5 现实秒，同类同站 6 游戏小时冷却
+      const autoRealOk = this.realClock - (m.lastAutoReal == null ? -1e9 : m.lastAutoReal) >= 2.5;
+      const autoOk = autoRealOk && (this.simTime - (m.lastAutoAt == null ? -1e9 : m.lastAutoAt) >= 7200);
       let sent = 0;
       if (autoOk) {
         for (const n of this._builtList) {
@@ -1868,7 +1878,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
           if (lr > 0.3) { const before = (m.lastByKey || {})['late:' + r.lineId]; if (before == null || this.simTime - before >= 6 * 3600) { this._mail('complaint', '【晚点】' + LINE[r.lineId].name + ' ' + this.routeName(r) + ' 晚点偏多（约 ' + Math.round(lr * 100) + '%），乘客吐槽：等车全靠运气。', { key: 'late:' + r.lineId, lineId: r.lineId }); sent++; } }
         }
         if (this.dayTime >= 32400 && this.dayTime < 34200 && this.sat >= 96 && this.today.boarded > 0) { const before = (m.lastByKey || {})['praise:d' + this.day]; if (before == null) { this._mail('praise', '【点赞】今天地铁又准又稳，满意度 ' + Math.round(this.sat) + '%，上班路都变顺了。', { key: 'praise:d' + this.day }); sent++; } }
-        if (sent > 0) m.lastAutoAt = this.simTime;
+        if (sent > 0) { m.lastAutoAt = this.simTime; m.lastAutoReal = this.realClock; }
       }
     }
     readMail() { const m = this.mail; if (!m) return []; m.unread = 0; for (const it of m.feed) it.read = true; return m.feed; }
@@ -2006,7 +2016,10 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
         dup.text = this._ticketText(kind, PERSONAS[dup.persona] || PERSONAS.commuter, name, route, ev, snap) + (dup.repeat > 0 ? '（已有 ' + (dup.repeat < 9 ? dup.repeat + 1 : '10+') + ' 位乘客反映）' : '');
         return dup;
       }
-      if (!force && now - (m.lastTicketAt == null ? -1e9 : m.lastTicketAt) < 600) return null;
+      // 新工单双重节流 + 待办积压保护：游戏 10 分钟 + 现实 4 秒，待处理满 5 条暂缓产出
+      const realOk = this.realClock - (m.lastTicketReal == null ? -1e9 : m.lastTicketReal) >= 4;
+      const openCount = m.tickets.reduce((a, t) => a + ((t.status === 'open' || t.status === 'pending') ? 1 : 0), 0);
+      if (!force && (!realOk || openCount >= 5 || now - (m.lastTicketAt == null ? -1e9 : m.lastTicketAt) < 600)) return null;
       const persona = this._personaFor(DEF[name], !!this.holidayInfo());
       const diag = '站务诊断：' + name + '候车 ' + snap.waiting + ' 人（约 ' + snap.queueTrains + ' 列车定员）' +
         (route ? '，' + LINE[route.lineId].name + ' 间隔 ' + Math.round(snap.headway / 60) + ' 分、' + snap.trains + ' 列' + (snap.loadPct > 0 ? '、平均满载 ' + snap.loadPct + '%' : '') : '') +
@@ -2022,8 +2035,8 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       };
       m.tickets.push(tk);
       if (m.tickets.length > 30) m.tickets.shift();
-      m.lastTicketAt = now; m.stats.created++;
-      (this._ticketNotices = this._ticketNotices || []).push({ type: 'new', id: tk.id, text: '乘客诉求 · ' + name + '站：' + tk.text });
+      m.lastTicketAt = now; m.lastTicketReal = this.realClock; m.stats.created++;
+      this._pushNotice('_ticketNotices', { type: 'new', id: tk.id, text: '乘客诉求 · ' + name + '站：' + tk.text });
       return tk;
     }
     _diagnoseTickets() {
@@ -2103,7 +2116,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       tk.checkAt = act.type === 'waitEvent' ? this.simTime + 1800 : this.simTime + 3600;
       tk.dueAt = Math.max(tk.dueAt, tk.checkAt + 3600);
       this.today.ticketsDone = (this.today.ticketsDone || 0) + 1;
-      (this._ticketNotices = this._ticketNotices || []).push({ type: 'act', id: tk.id, text: '诉求处置 · ' + tk.station + '：' + res.msg + (cost ? '（' + this._wan(cost) + '）' : '') });
+      this._pushNotice('_ticketNotices', { type: 'act', id: tk.id, text: '诉求处置 · ' + tk.station + '：' + res.msg + (cost ? '（' + this._wan(cost) + '）' : '') });
       return Object.assign({ cost }, res);
     }
     _updateTickets() {
@@ -2140,7 +2153,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
           this.achv.stats.resolvedTickets = (this.achv.stats.resolvedTickets || 0) + 1;
           this.achv.stats.bestResolvedSat = Math.max(this.achv.stats.bestResolvedSat || 0, this.sat);
           this._mail('praise', tk.followUp + ' 服务口碑奖励 ' + this._wan(rw) + '。', { key: 'tkres:' + tk.id, station: tk.station });
-          (this._ticketNotices = this._ticketNotices || []).push({ type: 'resolved', id: tk.id, text: '诉求已解决 · ' + tk.station + '：' + tk.followUp + ' 奖励 ' + this._wan(rw) });
+          this._pushNotice('_ticketNotices', { type: 'resolved', id: tk.id, text: '诉求已解决 · ' + tk.station + '：' + tk.followUp + ' 奖励 ' + this._wan(rw) });
         } else if (now > tk.dueAt || (tk.followUps || 0) >= 2) {
           tk.status = 'expired'; m.stats.overdue = (m.stats.overdue || 0) + 1;
           tk.escalation = '复查仍未达标，建议结合线路管理进一步调整运力或站台容量。';
@@ -2965,13 +2978,16 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     /* ---------------- 时间推进 ---------------- */
     update(dtReal) {
       if (this.paused) return;
-      const dt = Math.min(0.1, Math.max(0, dtReal)) * this.speed * P.timeScale;
+      const rdt = Math.min(0.1, Math.max(0, dtReal));
+      const dt = rdt * this.speed * P.timeScale;
       if (dt <= 0) return;
       const n = Math.min(90, Math.max(1, Math.ceil(dt / 5.0)));
-      const step = dt / n;
-      for (let i = 0; i < n; i++) this._step(step);
+      const step = dt / n, rstep = rdt / n;
+      for (let i = 0; i < n; i++) this._step(step, rstep);
     }
-    _step(dt) {
+    _step(dt, rdt) {
+      // realClock 始终按真实推进（缺省时按当前倍速折算回 1x 真实秒），保证高倍速下消息限速生效
+      this.realClock = (this.realClock || 0) + (rdt != null ? rdt : Math.min(0.1, Math.max(0, dt / (P.timeScale * Math.max(1, this.speed)))));
       this.dayTime += dt; this.simTime += dt;
       if (this.dayTime >= 86400) { this.dayTime -= 86400; this._rollDay(); }
       if (this._building.size) {
