@@ -469,7 +469,7 @@
     buildGrade: 80, segGrades: {}, modelTarget: 'dispatch', modelConsist: 'std', changeRouteId: null,
     autoOpen: false, autoArmed: false,
     newLine: { lineId: null, fromIdx: 0, toIdx: 1, model: 'a6', consist: 'std', hw: 480, service: 'local' },
-    shortturn: { lineId: 'L1', period: 'am', fromIdx: 0, toIdx: 1, stops: [], model: 'a6', consist: 'std', hw: 300, touched: false },
+    shortturn: { lineId: 'L1', period: 'am', fromIdx: 0, toIdx: 1, stops: [], model: 'a6', consist: 'std', hw: 300, touched: false, dirty: false },
     stationsQuery: '', settingsTracksOpen: false, importText: '', importConfirm: '', reportShown: false, report: null,
   };
 
@@ -1384,7 +1384,17 @@
 
   /* ---------------- 抽屉框架 ---------------- */
   const sheetTitles = { tasks: '任务', build: '建设', routes: '线路管理', stations: '车站管理', stats: '经营统计', settings: '设置', save: '存档与备份', dispatch: '发车', models: '选择车型', newline: '快速开新线', routesettings: '线路设置', shortturn: '区间快车' };
+  function confirmLeaveShortTurnEdit() {
+    if (ui.sheet === 'shortturn' && ui.shortturn.editRouteId && ui.shortturn.dirty) {
+      return window.confirm('当前修改尚未保存，确认放弃并离开？');
+    }
+    return true;
+  }
   function openSheet(tab, args) {
+    if (!(tab === 'shortturn' && ui.sheet === 'shortturn')) {
+      if (!confirmLeaveShortTurnEdit()) return;
+      if (ui.sheet === 'shortturn' && ui.shortturn.editRouteId) { ui.shortturn.editRouteId = null; ui.shortturn._editId = ''; ui.shortturn.dirty = false; ui.shortturn.touched = false; }
+    }
     ui.sheet = tab; ui.args = args || {}; ui.autoArmed = false;
     $('sheet').classList.add('open'); $('sheet').setAttribute('aria-hidden', 'false');
     $('sheet').classList.toggle('compact', tab === 'build');
@@ -1393,9 +1403,11 @@
     renderSheet();
   }
   function closeSheet() {
-    ui.sheet = null; $('sheet').classList.remove('open'); $('sheet').classList.remove('compact'); $('sheet').setAttribute('aria-hidden', 'true');
+    if (!confirmLeaveShortTurnEdit()) return;
+    ui.sheet = null; ui.shortturn.dirty = false; $('sheet').classList.remove('open'); $('sheet').classList.remove('compact'); $('sheet').setAttribute('aria-hidden', 'true');
     view.shiftTarget = 0;
     $('sheetBody').innerHTML = '';
+    _sheetSig = '';
   }
   function openDispatch(name) {
     ui.selStation = name; ui.dispatch.dir = null;
@@ -1424,6 +1436,24 @@
     const scroll = $('sheetBody').scrollTop;
     $('sheetBody').innerHTML = body;
     if (ui.sheet === 'dispatch' || ui.sheet === 'models' || ui.sheet === 'routesettings' || ui.sheet === 'newline') $('sheetBody').scrollTop = 0; else $('sheetBody').scrollTop = scroll;
+    _sheetSig = sheetLiveSig();
+  }
+  // 线路管理 / 区间快车面板随时间推进自动刷新快车状态（运行中 / 待命 / 今日已收班），避免停留在旧状态
+  let _sheetSig = '', _sheetSigAt = 0;
+  function sheetLiveSig() {
+    if (ui.sheet !== 'routes' && ui.sheet !== 'shortturn') return '';
+    let sig = ui.sheet + '|';
+    for (const r of sim.routes) {
+      if (r.service === 'shortturn') { const i = sim.shortTurnInfo(r); sig += r.id + ':' + i.statusKey + ':' + i.period + ':' + r.headway + ':' + r.trains.length + ':' + (r._stops ? r._stops.length : 0) + ';'; }
+      else sig += r.id + ':' + r.headway + ':' + r.trains.length + ';';
+    }
+    return sig;
+  }
+  function refreshSheetLive(now) {
+    if (!ui.sheet || (ui.sheet !== 'routes' && ui.sheet !== 'shortturn')) return;
+    if (now - _sheetSigAt < 600) return; _sheetSigAt = now;
+    const sig = sheetLiveSig();
+    if (sig && sig !== _sheetSig) renderSheet();
   }
 
   /* ---------------- 各面板 ---------------- */
@@ -1584,8 +1614,8 @@
         : (r.service === 'express' ? ' <span class="pill orange">大站快车</span>' : '');
       const lineClosedPill = (!stInfo && !opSt.open) ? ' <span class="pill off">已收车</span>' : '';
       const metaLine = stInfo
-        ? '运营 ' + sp + ' km/h · 间隔 ' + Math.round(r.headway / 60) + ' 分钟 · 运行时段 ' + stInfo.rangeLabel + '（' + stInfo.shortLabel + '）· 今日载客 ' + Math.round(r.boarded) + ' 人'
-        : '运营 ' + sp + ' km/h · 间隔 ' + Math.round(r.headway / 60) + ' 分钟 · 首末班 ' + opBrief(r.lineId) + ' · 今日载客 ' + Math.round(r.boarded) + ' 人';
+        ? '运营 ' + sp + ' km/h · 间隔 ' + Math.round(r.headway / 60) + ' 分钟 · 运行时段 ' + stInfo.rangeLabel + '（' + stInfo.shortLabel + '）· 今日载客 ' + Math.round(r.dayBoarded || 0) + ' 人'
+        : '运营 ' + sp + ' km/h · 间隔 ' + Math.round(r.headway / 60) + ' 分钟 · 首末班 ' + opBrief(r.lineId) + ' · 今日载客 ' + Math.round(r.dayBoarded || 0) + ' 人';
       h += '<div class="card">' +
         '<div class="card-row"><div class="card-name">' + lineTag(r.lineId) + ' ' + esc(sim.routeName(r)) + headPills + (bench ? ' <span class="pill blue">标杆 ' + bench.id + '</span>' : '') + lineClosedPill + '</div>' +
         '<span class="pill">' + r.trains.length + ' 列</span></div>' +
@@ -1648,6 +1678,30 @@
     return h;
   }
 
+  // 保存区间快车（新建或编辑），成功返回 true 并回到线路管理
+  function applyShortTurnSave() {
+    const st = ui.shortturn; let res;
+    try {
+      if (st.editRouteId) {
+        res = sim.setShortTurn(st.editRouteId, { fromIdx: st.fromIdx, toIdx: st.toIdx, stops: st.stops, period: st.period });
+        if (res.ok) {
+          sim.setRouteHeadway(st.editRouteId, st.hw);
+          const rt = sim.route(st.editRouteId);
+          res.msg += ' · 间隔 ' + Math.round((rt ? rt.headway : st.hw) / 60) + ' 分钟';
+        }
+      } else {
+        const rec = sim.shortTurnRecommend(st.lineId, st.period);
+        res = sim.createRoute({ lineId: st.lineId, fromIdx: st.fromIdx, toIdx: st.toIdx, modelId: st.model, consist: st.consist, headway: st.hw, service: 'shortturn', customStops: st.stops, runWindow: rec ? rec.window : [25200, 34200] });
+      }
+    } catch (err) { console.error(err); res = { ok: false, msg: '保存失败：' + ((err && err.message) || err) }; }
+    if (res && res.ok) {
+      sim.save(); toast(res.msg, 2000);
+      st.editRouteId = null; st._editId = ''; st.touched = false; st.dirty = false;
+      openSheet('routes'); updateHud(); return true;
+    }
+    toast((res && res.msg) || '保存失败'); return false;
+  }
+
   function renderShortTurn() {
     const st = ui.shortturn;
     const editing = st.editRouteId ? sim.route(st.editRouteId) : null;
@@ -1660,7 +1714,7 @@
         st.fromIdx = editing.fromIdx; st.toIdx = editing.toIdx;
         st.stops = (editing.customStops || editing._stops || []).slice();
         st.hw = editing.headway; st.model = editing.modelId; st.consist = editing.consist;
-        st._line = st.lineId; st._period = st.period; st.touched = true;
+        st._line = st.lineId; st._period = st.period; st.touched = true; st.dirty = false;
       }
     } else { st.editRouteId = null; st._editId = ''; }
     const ids = [];
@@ -1742,7 +1796,7 @@
     if (!editing) h += '<div class="sec">车型</div><button class="card tap" style="width:100%;text-align:left" data-act="st-open-models"><div class="card-row"><div style="flex:1"><div class="card-name">' + m.name + ' <span class="pill ' + (unlocked ? 'on' : 'off') + '">' + m.tag + '</span></div><div class="meta">' + m.vmax + ' km/h · 定员 ' + sim.trainCapacityBy(m.id, st.consist) + ' 人 · 车价 ' + money(price) + '</div></div><div class="model-art" style="width:100px;flex:0 0 100px">' + trainSVG(m, st.consist, L.color) + '</div></div></button>';
     h += '<div class="sec">发车间隔</div><div class="chips">' + [120, 180, 300, 480].map(v => '<button class="chip ' + (st.hw === v ? 'on' : '') + '" data-act="st-hw" data-id="' + v + '">' + (v / 60) + ' 分钟</button>').join('') + '</div>';
     h += '<div style="height:12px"></div><button class="btn block big" data-act="st-create" ' + (can ? '' : 'disabled') + '>' + (editing ? '保存区间快车设置' : '开通区间快车（' + money(price) + ' / 列）') + '</button>';
-    if (editing) h += '<div class="btn-row"><button class="btn ghost" data-act="st-cancel-edit">取消编辑</button><button class="btn ghost" data-act="back-routes">返回线路管理</button></div>';
+    if (editing) h += '<div class="btn-row"><button class="btn ghost" data-act="st-cancel-edit">取消编辑</button><button class="btn soft" data-act="st-create">保存并返回</button></div>';
     h += '<div class="foot-note">开通后自动购买 1 列并在「线路管理」生成区间快车交路；被跳过的站由站站停交路服务，可继续增加车辆或调整停站。</div>';
     return h;
   }
@@ -2026,22 +2080,25 @@
       case 'set-svc': ui.dispatch.service = id; renderSheet(); break;
       case 'open-shortturn': {
         const lid = id && sim.line(id) ? id : ui.shortturn.lineId;
-        ui.shortturn.editRouteId = null; ui.shortturn.touched = false; ui.shortturn._line = ''; ui.shortturn._period = '';
+        ui.shortturn.editRouteId = null; ui.shortturn.touched = false; ui.shortturn._line = ''; ui.shortturn._period = ''; ui.shortturn.dirty = false;
         if (sim.line(lid)) ui.shortturn.lineId = lid;
         if (ui.sheet === 'dispatch') ui.selStation = ui.args.station;
         openSheet('shortturn'); break;
       }
       case 'edit-shortturn': {
         const r = sim.route(id); if (!r) break;
-        ui.shortturn.editRouteId = r.id; ui.shortturn._editId = ''; ui.shortturn.touched = false;
+        ui.shortturn.editRouteId = r.id; ui.shortturn._editId = ''; ui.shortturn.touched = false; ui.shortturn.dirty = false;
         openSheet('shortturn'); break;
       }
-      case 'st-cancel-edit': ui.shortturn.editRouteId = null; ui.shortturn.touched = false; openSheet('routes'); break;
+      case 'st-cancel-edit': {
+        if (!confirmLeaveShortTurnEdit()) break;
+        ui.shortturn.editRouteId = null; ui.shortturn._editId = ''; ui.shortturn.touched = false; ui.shortturn.dirty = false; openSheet('routes'); break;
+      }
       case 'st-line': ui.shortturn.lineId = id; ui.shortturn.touched = false; ui.shortturn._line = ''; renderSheet(); break;
-      case 'st-period': ui.shortturn.period = id; ui.shortturn.touched = false; ui.shortturn._period = ''; renderSheet(); break;
+      case 'st-period': ui.shortturn.period = id; ui.shortturn.touched = false; ui.shortturn._period = ''; if (ui.shortturn.editRouteId) ui.shortturn.dirty = true; renderSheet(); break;
       case 'st-apply-rec': {
         const rec = sim.shortTurnRecommend(ui.shortturn.lineId, ui.shortturn.period);
-        if (rec) { ui.shortturn.fromIdx = rec.fromIdx; ui.shortturn.toIdx = rec.toIdx; ui.shortturn.stops = rec.stops.slice(); ui.shortturn.touched = true; renderSheet(); toast('已套用客流热力推荐', 1200); }
+        if (rec) { ui.shortturn.fromIdx = rec.fromIdx; ui.shortturn.toIdx = rec.toIdx; ui.shortturn.stops = rec.stops.slice(); ui.shortturn.touched = true; if (ui.shortturn.editRouteId) ui.shortturn.dirty = true; renderSheet(); toast('已套用客流热力推荐', 1200); }
         break;
       }
       case 'st-toggle': {
@@ -2049,24 +2106,10 @@
         if (i === st.fromIdx || i === st.toIdx) break;
         const set = new Set(st.stops);
         if (set.has(i)) set.delete(i); else set.add(i);
-        st.stops = Array.from(set).sort((a, b) => a - b); st.touched = true; renderSheet(); break;
+        st.stops = Array.from(set).sort((a, b) => a - b); st.touched = true; if (st.editRouteId) st.dirty = true; renderSheet(); break;
       }
-      case 'st-hw': ui.shortturn.hw = Number(id); ui.shortturn.touched = true; renderSheet(); break;
-      case 'st-create': {
-        const st = ui.shortturn; let res;
-        try {
-          if (st.editRouteId) {
-            res = sim.setShortTurn(st.editRouteId, { fromIdx: st.fromIdx, toIdx: st.toIdx, stops: st.stops, period: st.period });
-            if (res.ok) sim.setRouteHeadway(st.editRouteId, st.hw);
-          } else {
-            const rec = sim.shortTurnRecommend(st.lineId, st.period);
-            res = sim.createRoute({ lineId: st.lineId, fromIdx: st.fromIdx, toIdx: st.toIdx, modelId: st.model, consist: st.consist, headway: st.hw, service: 'shortturn', customStops: st.stops, runWindow: rec ? rec.window : [25200, 34200] });
-          }
-        } catch (err) { console.error(err); res = { ok: false, msg: '保存失败：' + ((err && err.message) || err) }; }
-        if (res && res.ok) { sim.save(); toast(res.msg, 1800); st.editRouteId = null; st._editId = ''; st.touched = false; openSheet('routes'); updateHud(); }
-        else toast((res && res.msg) || '保存失败');
-        break;
-      }
+      case 'st-hw': ui.shortturn.hw = Number(id); ui.shortturn.touched = true; if (ui.shortturn.editRouteId) ui.shortturn.dirty = true; renderSheet(); break;
+      case 'st-create': applyShortTurnSave(); break;
       case 'open-models': ui.modelTarget = ui.sheet === 'newline' ? 'newline' : (ui.sheet === 'shortturn' ? 'shortturn' : 'dispatch'); ui.modelConsist = ui.modelTarget === 'newline' ? ui.newLine.consist : (ui.modelTarget === 'shortturn' ? ui.shortturn.consist : ui.dispatch.consist); openSheet('models'); break;
       case 'open-models-change': ui.modelTarget = 'change'; ui.changeRouteId = ui.args.routeId; const rr = sim.route(ui.changeRouteId); ui.modelConsist = rr ? rr.consist : 'std'; openSheet('models'); break;
       case 'pick-consist': ui.modelConsist = id; renderSheet(); break;
@@ -2122,7 +2165,7 @@
         if (!window.confirm('确认关闭「' + sim.routeName(r) + '」交路？列车将下线且不退款。')) break;
         sim.closeRoute(id); sim.save(); toast('已关线'); openSheet('routes'); updateHud(); break;
       }
-      case 'back-routes': openSheet('routes'); break;
+      case 'back-routes': if (ui.sheet === 'shortturn' && ui.shortturn.editRouteId) { applyShortTurnSave(); break; } openSheet('routes'); break;
       case 'rs-hw': sim.setRouteHeadway(ui.args.routeId, Number(id)); sim.save(); renderSheet(); break;
       case 'rs-svc':
         if (id === 'shortturn') { ui.shortturn.editRouteId = ui.args.routeId; ui.shortturn._editId = ''; ui.shortturn.touched = false; openSheet('shortturn'); break; }
@@ -2228,7 +2271,7 @@
       st.stops = rec ? rec.stops.filter(i => i >= st.fromIdx && i <= st.toIdx) : [];
       if (st.stops.indexOf(st.fromIdx) < 0) st.stops.push(st.fromIdx);
       if (st.stops.indexOf(st.toIdx) < 0) st.stops.push(st.toIdx);
-      st.stops.sort((a, b) => a - b); st.touched = true; renderSheet();
+      st.stops.sort((a, b) => a - b); st.touched = true; if (st.editRouteId) st.dirty = true; renderSheet();
     }
   }
   function onSheetInput(e) {
@@ -2336,6 +2379,7 @@
     if (sim.lastAnnual && $('modal').hidden) { const annual = sim.consumeAnnual(); sim.consumeReport(); showAnnual(annual); }
     else { const rep = sim.consumeReport(); if (rep && sim.settings.dailyReport && $('modal').hidden) { showReport(rep); } }
     const tn = sim.consumeTaskNotice(); if (tn) toast('任务完成：' + tn.id + ' ' + tn.name + ' · 财政拨款 ' + money(tn.reward), 2600);
+    refreshSheetLive(now);
     updateHud();
     draw();
     requestAnimationFrame(loop);

@@ -76,7 +76,7 @@
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-29f';
+      this.build = '2026-12-29g';
       this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
@@ -729,7 +729,7 @@
         runWindow: o.service === 'shortturn' && Array.isArray(o.runWindow) && o.runWindow.length === 2 ? o.runWindow.slice() : null,
         first: o.first == null ? this.lineOp(o.lineId, 1)[0] : o.first, last: o.last == null ? this.lineOp(o.lineId, 1)[1] : o.last,
         trains: [], departCount: 0, lateCount: 0, lastDepart: { '1': -1e9, '-1': -1e9 },
-        boarded: 0, rev: 0, createdDay: this.day, closed: false, benchmark: null,
+        boarded: 0, rev: 0, dayBoarded: 0, dayRev: 0, createdDay: this.day, closed: false, benchmark: null,
       };
       if (route.service === 'shortturn') {
         if (!route.runWindow) route.runWindow = SHORT_WINDOWS.am.slice(0, 2);
@@ -874,6 +874,7 @@
             primary.trains.push(tid);
           }
           primary.boarded += r.boarded; primary.rev += r.rev;
+          primary.dayBoarded = (primary.dayBoarded || 0) + (r.dayBoarded || 0); primary.dayRev = (primary.dayRev || 0) + (r.dayRev || 0);
           primary.departCount += r.departCount; primary.lateCount += r.lateCount;
           for (const d of ['1', '-1']) primary.lastDepart[d] = Math.max(primary.lastDepart[d], r.lastDepart[d]);
           this.routes = this.routes.filter(x => x !== r); delete this.routeById[r.id];
@@ -1278,7 +1279,7 @@
           if (g.dest === stationName) {
             // 严格按深圳地铁现行里程分段票价结算（不加综合系数/车型系数）
             const rev = D.fare(g.km) * g.count;
-            this.cash += rev; this.today.revenue += rev; route.rev += rev; this.today.alighted += g.count;
+            this.cash += rev; this.today.revenue += rev; route.rev += rev; route.dayRev = (route.dayRev || 0) + rev; this.today.alighted += g.count;
           } else {
             const entry = st.dests.find(d => d.name === g.dest);
             const w = entry && st._byDir && st._byDir[entry._line + '|' + entry._dir];
@@ -1323,7 +1324,7 @@
         g.km = ((g.km || 0) * g.count + (avgKm + km) * take) / (g.count + take);
         g.count += take;
         space -= take; boarded += take;
-        this.today.boarded += take; route.boarded += take;
+        this.today.boarded += take; route.boarded += take; route.dayBoarded = (route.dayBoarded || 0) + take;
       }
       t.load = t.capacity - space; t._lastBoard = boarded;
     }
@@ -1417,7 +1418,7 @@
       this.day++;
       this.today = this._blankToday(); this.today.day = this.day;
       for (const n of this._builtList) { const st = this.stations[n]; st.waiting = 0; st.groups = {}; st.gkm = {}; st.dayGen = 0; st.dayServed = 0; }
-      for (const r of this.routes) { r.departCount = Math.round(r.departCount * 0.5); r.lateCount = Math.round(r.lateCount * 0.5); r.lastDepart = { '1': -1e9, '-1': -1e9 }; }
+      for (const r of this.routes) { r.departCount = Math.round(r.departCount * 0.5); r.lateCount = Math.round(r.lateCount * 0.5); r.lastDepart = { '1': -1e9, '-1': -1e9 }; r.dayBoarded = 0; r.dayRev = 0; }
       this.hourly = new Array(24).fill(0);
       if (this.settings.oldPlayer) { try { const plan = this.computeAutoPlan(); if (plan.totalDeficit || (plan.headwayChanges && plan.headwayChanges.length)) this.applyAutoPlan(plan); } catch (e) {} }
       this._saveStore();
@@ -1486,7 +1487,7 @@
         meta: { day: this.day, clock: this.clockString(), cash: Math.round(this.cash), sat: Math.round(this.sat), lines: this.routes.length, stations: Object.keys(this.stations).filter(n => this.stations[n].built).length },
         state: {
           day: this.day, dayTime: this.dayTime, simTime: this.simTime, cash: this.cash, sat: this.sat,
-          routes: this.routes.map(r => ({ id: r.id, lineId: r.lineId, fromIdx: r.fromIdx, toIdx: r.toIdx, modelId: r.modelId, consist: r.consist, headway: r.headway, service: r.service, customStops: r.customStops, runWindow: r.runWindow, first: r.first, last: r.last, trains: r.trains, departCount: r.departCount, lateCount: r.lateCount, lastDepart: r.lastDepart, boarded: r.boarded, rev: r.rev, createdDay: r.createdDay, benchmark: r.benchmark })),
+          routes: this.routes.map(r => ({ id: r.id, lineId: r.lineId, fromIdx: r.fromIdx, toIdx: r.toIdx, modelId: r.modelId, consist: r.consist, headway: r.headway, service: r.service, customStops: r.customStops, runWindow: r.runWindow, first: r.first, last: r.last, trains: r.trains, departCount: r.departCount, lateCount: r.lateCount, lastDepart: r.lastDepart, boarded: r.boarded, rev: r.rev, dayBoarded: r.dayBoarded || 0, dayRev: r.dayRev || 0, createdDay: r.createdDay, benchmark: r.benchmark })),
           trains: this.trains.map(t => ({ id: t.id, routeId: t.routeId, modelId: t.modelId, consist: t.consist, capacity: t.capacity, cur: t.cur, toIdx: t.toIdx, dir: t.dir, state: t.state, timer: t.timer, progress: t.progress, segId: t.segId, runTime: t.runTime, onboard: t.onboard, load: t.load })),
           stations: st, segs: sg, tasks: this.tasks, today: this.today, history: this.history,
           cumulative: this.cumulative, counters: this.counters, settings: this.settings, hourly: this.hourly, yearStats: this.yearStats, buildDir: this.buildDir || {},
@@ -1535,6 +1536,7 @@
           departCount: Math.max(0, int(r.departCount, 0)), lateCount: Math.max(0, int(r.lateCount, 0)),
           lastDepart: (r.lastDepart && typeof r.lastDepart === 'object') ? { '1': num(r.lastDepart['1'], -1e9), '-1': num(r.lastDepart['-1'], -1e9) } : { '1': -1e9, '-1': -1e9 },
           boarded: Math.max(0, num(r.boarded, 0)), rev: Math.max(0, num(r.rev, 0)),
+          dayBoarded: Math.max(0, num(r.dayBoarded, 0)), dayRev: Math.max(0, num(r.dayRev, 0)),
           createdDay: Math.max(1, int(r.createdDay, 1)), benchmark: typeof r.benchmark === 'string' ? r.benchmark : null, closed: false,
         });
       }
