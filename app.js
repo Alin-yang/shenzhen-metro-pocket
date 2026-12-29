@@ -6,7 +6,27 @@
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   // 启动阶段不写盘：先核对全部存档来源，防止新空档覆盖旧进度（见 recoverFromIDB）
   let sim = new MetroSim({ skipInitialSave: true });
-  window.__metro = { get sim() { return sim; }, get view() { return view; }, get ui() { return ui; }, get audio() { return AudioBox; }, get weatherFx() { return WeatherFX; }, get weatherAudio() { return WeatherAudio; } };
+
+  /* ---- 城市标识：统一来自当前城市数据包，新增城市只需配置 CITY.logo / CITY.accent ---- */
+  function cityLogoMark() {
+    const c = D.CITY || {};
+    if (c.logo) return c.logo;
+    return '<span class="brand-fallback">' + esc((c.name || '地').charAt(0)) + '</span>';
+  }
+  function renderCityBrand() {
+    const c = D.CITY || {};
+    const name = c.logoName || ((c.name || '城市') + '地铁');
+    const brand = document.querySelector('.brand');
+    if (brand) {
+      brand.innerHTML = '<div class="brand-logo">' + cityLogoMark() + '</div>';
+      brand.title = name + ' · 口袋地铁';
+    }
+    const ab = document.querySelector('.about-logo');
+    if (ab) ab.innerHTML = cityLogoMark();
+    document.documentElement.style.setProperty('--city-accent', c.accent || '#1f9944');
+    document.title = '口袋地铁 · ' + (c.name || '深圳');
+  }
+  window.__metro = { get sim() { return sim; }, get view() { return view; }, get ui() { return ui; }, get audio() { return AudioBox; }, get weatherFx() { return WeatherFX; }, get weatherAudio() { return WeatherAudio; }, renderCityBrand };
 
   const AUTO = MetroSim.SAVE_KEYS.main, BACKUP = MetroSim.SAVE_KEYS.backup, SNAPS = MetroSim.SAVE_KEYS.snaps;
   const IDB_BOOT_KEYS = ['autosave', 'snapshot_best'];
@@ -2733,7 +2753,7 @@
     h += '<div class="sheet-sub">数据与存档</div>';
     h += '<div class="card"><button class="set-row" data-act="open-save"><div class="set-main"><b>存档与备份</b><small>恢复 · 导出 · 导入</small></div><span class="arrow">›</span></button></div>';
     h += '<div class="card"><button class="set-row" data-act="restart"><div class="set-main"><b>重新开始</b><small>清空并重新开始</small></div><span class="arrow">›</span></button></div>';
-    h += '<div class="sheet-sub">关于</div><div class="card"><div class="about-card"><div class="about-logo">口</div><div><b>口袋地铁 · 深圳</b><small>灵感来源：《口袋高铁》（人工智能Ding）· 深圳地铁真实线网 17 条线 432 站 · 2026-01-01 起模拟自然年，跨年自动延续至 2027 及以后<br>线路线形 © OpenStreetMap contributors (ODbL) · 底图瓦片 © 高德地图<br>深圳地铁真实里程分段票价（普通车厢）· 客流按 2025 年末常住人口 1824.85 万、2026 年官方日均客运量约 1000 万人次标定<br>构建 ' + sim.build + ' · 存档 v1</small></div></div></div>';
+    h += '<div class="sheet-sub">关于</div><div class="card"><div class="about-card"><div class="about-logo">' + cityLogoMark() + '</div><div><b>口袋地铁 · ' + esc(D.CITY.name || '深圳') + '</b><small>灵感来源：《口袋高铁》（人工智能Ding）· ' + esc(D.CITY.name || '深圳') + '地铁真实线网 17 条线 432 站 · 2026-01-01 起模拟自然年，跨年自动延续至 2027 及以后<br>线路线形 © OpenStreetMap contributors (ODbL) · 底图瓦片 © 高德地图<br>深圳地铁真实里程分段票价（普通车厢）· 客流按 2025 年末常住人口 1824.85 万、2026 年官方日均客运量约 1000 万人次标定<br>非官方同人作品 · 城市标识仅用于线路识别<br>构建 ' + sim.build + ' · 存档 v1</small></div></div></div>';
     h += '<button class="btn block ghost" data-act="close-sheet" style="margin-top:6px">返回</button>';
     return h;
   }
@@ -3480,6 +3500,7 @@
   }, { passive: false });
 
   /* ---------------- 启动 ---------------- */
+  renderCityBrand();
   resize();
   updateHud(true);
   syncAudio();
