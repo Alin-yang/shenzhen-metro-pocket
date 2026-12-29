@@ -13,6 +13,12 @@
   const LINELIST = D.LINES.map(l => l.id); const LINEIDX = {}; LINELIST.forEach((id, i) => { LINEIDX[id] = i; });
   const LONG_FACTOR = 1.333;
   // ---------------- 通勤潮汐模型：早高峰居住区 → 就业区，晚高峰就业区 → 居住区 ----------------
+  // 区间快车可选运行时段（运营日秒数：21600=06:00，86400=次日 00:00）
+  const SHORT_WINDOWS = {
+    am: [25200, 34200, '早高峰 07:00–09:30'],
+    pm: [61200, 70200, '晚高峰 17:00–19:30'],
+    all: [21600, 82800, '全天 06:00–23:00'],
+  };
   // 各小时方向耦合强度（0–23 时；6–10 时为早高峰，16–21 时为晚高峰）
   const MORNING_W = [0, 0, 0, 0, 0, 0.08, 0.45, 0.95, 1, 0.72, 0.25, 0.05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
   const EVENING_W = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.08, 0.45, 0.92, 1, 0.8, 0.42, 0.15, 0.04, 0];
@@ -69,7 +75,7 @@
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-29a';
+      this.build = '2026-12-29b';
       this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
@@ -473,11 +479,70 @@
     /* ---------------- 交路 / 列车 ---------------- */
     _buildStops(route) {
       const L = LINE[route.lineId]; const stops = [];
+      let custom = null;
+      if (route.service === 'shortturn' && Array.isArray(route.customStops)) {
+        const cs = route.customStops.filter(x => Number.isInteger(x) && x >= route.fromIdx && x <= route.toIdx).sort((a, b) => a - b);
+        if (cs.length >= 2 && cs[0] === route.fromIdx && cs[cs.length - 1] === route.toIdx) custom = new Set(cs);
+      }
       for (let i = route.fromIdx; i <= route.toIdx; i++) {
-        if (route.service === 'express' && i !== route.fromIdx && i !== route.toIdx && DEF[L.stations[i]].weight < 2.0) continue;
+        if (custom) { if (!custom.has(i)) continue; }
+        else if (route.service === 'express' && i !== route.fromIdx && i !== route.toIdx && DEF[L.stations[i]].weight < 2.0) continue;
         stops.push(i);
       }
       route._stops = stops; route._stopSet = new Set(stops);
+    }
+    // 区间快车仅在设定时段载客运行；窗口外回库待命，不占用正线
+    routeActive(route) {
+      if (!route || route.closed) return false;
+      if (route.service === 'shortturn' && Array.isArray(route.runWindow) && route.runWindow.length === 2) {
+        const s = this.serviceSec();
+        return s >= route.runWindow[0] && s <= route.runWindow[1];
+      }
+      return true;
+    }
+    waitNextWindow(route) {
+      if (route.service === 'shortturn' && Array.isArray(route.runWindow) && route.runWindow.length === 2) {
+        const start = route.runWindow[0], daySec = this.serviceSec() % 86400;
+        return Math.max(1, daySec < start ? start - daySec : 86400 - daySec + start);
+      }
+      return this.waitNextService(route.lineId, 1);
+    }
+    // 按潮汐客流推荐区间快车：高峰出发与到达热度最高的站 + 覆盖走廊
+    shortTurnRecommend(lineId, period) {
+      const L = LINE[lineId]; if (!L) return null;
+      const p = SHORT_WINDOWS[period] || SHORT_WINDOWS.am;
+      const hr = Math.floor((p[0] + 1800) / 3600);
+      const mw = MORNING_W[hr] || 0, ew = EVENING_W[hr] || 0;
+      // 取本线最长连续已铺通区间段，保证推荐交路可实际运行
+      let min = -1, max = -1, bestLen = 0, a = -1;
+      for (let i = 0; i < L.stations.length - 1; i++) {
+        const sg = this.segs[lineId + ':' + i];
+        const ok = sg && sg.built && !sg.closed && this.stations[sg.a].built && this.stations[sg.b].built;
+        if (ok) { if (a < 0) a = i; if (i - a + 1 > bestLen) { bestLen = i - a + 1; min = a; max = i + 1; } }
+        else a = -1;
+      }
+      if (min < 0 || max - min < 1) return null;
+      const scores = {};
+      for (let i = min; i <= max; i++) {
+        const n = L.stations[i], st = this.stations[n], pf = PROFILE[n];
+        if (!st || !st.built) continue;
+        const oF = pf ? Math.max(0.05, (1 + (pf.mo - 1) * mw + (pf.eo - 1) * ew) / pf.avg) : 1;
+        const iF = pf ? Math.max(0.05, (1 + (pf.md - 1) * mw + (pf.ed - 1) * ew) / pf.avg) : 1;
+        scores[i] = Math.round(DEF[n].weight * (oF * 0.55 + iF * 0.45) * 100) / 100;
+      }
+      const ordered = Object.keys(scores).map(Number).sort((a, b) => scores[b] - scores[a]);
+      const n = max - min + 1;
+      const target = clamp(Math.ceil(n * 0.45), Math.min(3, n), Math.min(10, n));
+      const pick = new Set(ordered.slice(0, target)); pick.add(min); pick.add(max);
+      const stops = Array.from(pick).sort((a, b) => a - b);
+      const total = Object.values(scores).reduce((a, b) => a + b, 0);
+      const cover = stops.reduce((a, i) => a + (scores[i] || 0), 0);
+      return {
+        lineId, period: SHORT_WINDOWS[period] ? period : 'am', window: [p[0], p[1]], label: p[2],
+        fromIdx: min, toIdx: max, stops, scores,
+        coverPct: Math.round(cover / Math.max(1, total) * 100),
+        skipCount: n - stops.length,
+      };
     }
     nextStopIdx(route, fromIdx, dir) {
       const stops = route._stops || [];
@@ -508,12 +573,22 @@
       const route = {
         id: 'R' + (this.counters.route++), lineId: o.lineId, fromIdx, toIdx,
         modelId, consist, headway: clamp(o.headway || 480, P.minHeadwaySec, P.maxHeadwaySec),
-        service: o.service === 'express' ? 'express' : 'local',
+        service: ['local', 'express', 'shortturn'].indexOf(o.service) >= 0 ? o.service : 'local',
+        customStops: o.service === 'shortturn' && Array.isArray(o.customStops) ? o.customStops.slice() : null,
+        runWindow: o.service === 'shortturn' && Array.isArray(o.runWindow) && o.runWindow.length === 2 ? o.runWindow.slice() : null,
         first: o.first == null ? this.lineOp(o.lineId, 1)[0] : o.first, last: o.last == null ? this.lineOp(o.lineId, 1)[1] : o.last,
         trains: [], departCount: 0, lateCount: 0, lastDepart: { '1': -1e9, '-1': -1e9 },
         boarded: 0, rev: 0, createdDay: this.day, closed: false, benchmark: null,
       };
-      this._buildStops(route);
+      if (route.service === 'shortturn') {
+        if (!route.runWindow) route.runWindow = SHORT_WINDOWS.am.slice(0, 2);
+        this._buildStops(route);
+        if (route._stops.length < 2) {
+          const rec = this.shortTurnRecommend(o.lineId, 'am');
+          route.customStops = rec ? rec.stops : null;
+          this._buildStops(route);
+        }
+      } else this._buildStops(route);
       this.routes.push(route); this.routeById[route.id] = route;
       this.recomputeNetwork();
       this._buyTrain(route, 1);
@@ -612,6 +687,33 @@
           }
         }
       }
+      // 独立新线段：已铺通至少 1 个区间、但本线尚未建立任何交路 → 一键「发车」开通，无需整条线铺完
+      const coveredSeg = {};
+      for (const r of this.routes) if (!r.closed) for (let i = r.fromIdx; i < r.toIdx; i++) coveredSeg[r.lineId + ':' + i] = 1;
+      for (const lid in LINE) {
+        const L = LINE[lid]; if (!L) continue;
+        let run = null;
+        const flush = () => {
+          if (!run) return;
+          let anchor = run.a, bestW = -1;
+          for (const i of run.stops) { const w = DEF[L.stations[i]].weight || 0; if (w > bestW) { bestW = w; anchor = i; } }
+          const stName = L.stations[anchor];
+          const cand = { station: stName, lineId: lid, lineName: L.name, nick: L.nick, color: L.color,
+            kind: 'newline', fromIdx: run.a, toIdx: run.b, trains: 0, span: run.b - run.a };
+          const cur = map[stName];
+          if (!cur || cur.kind !== 'newline' || cand.span > cur.span) map[stName] = cand;
+          run = null;
+        };
+        for (let i = 0; i < L.stations.length - 1; i++) {
+          const id = lid + ':' + i, sg = this.segs[id];
+          const ok = sg && sg.built && !sg.closed && !coveredSeg[id] && this.stations[sg.a].built && this.stations[sg.b].built;
+          if (ok) {
+            if (!run) run = { a: i, b: i + 1, stops: [i, i + 1] };
+            else { run.b = i + 1; run.stops.push(i + 1); }
+          } else flush();
+        }
+        flush();
+      }
       return Object.values(map);
     }
     // 自动通车：把相邻站并入交路端点（保留在途列车，不重置运行）
@@ -638,10 +740,38 @@
     }
     setRouteService(routeId, service) {
       const r = this.routeById[routeId]; if (!r) return false;
-      r.service = service === 'express' ? 'express' : 'local'; this._buildStops(r);
+      r.service = ['local', 'express', 'shortturn'].indexOf(service) >= 0 ? service : 'local';
+      if (r.service === 'shortturn') {
+        if (!r.runWindow) r.runWindow = SHORT_WINDOWS.am.slice(0, 2);
+        if (!r.customStops) { const rec = this.shortTurnRecommend(r.lineId, 'am'); r.customStops = rec ? rec.stops : null; }
+      }
+      this._buildStops(r);
       r.trains.forEach((tid, k) => { const t = this.trainById[tid]; if (t) { t.cur = k % 2 === 0 ? r.fromIdx : r.toIdx; t.dir = k % 2 === 0 ? 1 : -1; t.state = 'TURN'; t.timer = 5; t.onboard = {}; t.load = 0; t.progress = 0; } });
       this.recomputeNetwork();
       return true;
+    }
+    setShortTurn(routeId, o) {
+      const r = this.routeById[routeId]; if (!r || r.closed) return { ok: false, msg: '交路不存在' };
+      const L = LINE[r.lineId];
+      const a = Math.min(Math.max(0, int(o.fromIdx, r.fromIdx)), r.toIdx);
+      const b = Math.max(a + 1, Math.min(L.stations.length - 1, int(o.toIdx, r.toIdx)));
+      for (let i = a; i < b; i++) { const sg = this.segs[r.lineId + ':' + i]; if (!sg || !sg.built || sg.closed) return { ok: false, msg: '所选区间尚未铺通' }; }
+      const w = SHORT_WINDOWS[o.period] || SHORT_WINDOWS.am;
+      let stops = Array.isArray(o.stops) ? o.stops.filter(x => Number.isInteger(x) && x >= a && x <= b).sort((x, y) => x - y) : [];
+      if (stops.length < 2 || stops[0] !== a || stops[stops.length - 1] !== b) {
+        const rec = this.shortTurnRecommend(r.lineId, o.period || 'am');
+        stops = rec ? rec.stops.filter(x => x >= a && x <= b) : [];
+        if (stops.length < 2 || stops[0] !== a || stops[stops.length - 1] !== b) stops = [a, b];
+      }
+      r.fromIdx = a; r.toIdx = b; r.service = 'shortturn'; r.customStops = stops; r.runWindow = [w[0], w[1]];
+      this._buildStops(r);
+      r.trains.forEach((tid, k) => {
+        const t = this.trainById[tid]; if (!t) return;
+        t.cur = k % 2 === 0 ? a : b; t.dir = k % 2 === 0 ? 1 : -1;
+        t.state = 'IDLE'; t.timer = this.waitNextWindow(r); t.onboard = {}; t.load = 0; t.progress = 0;
+      });
+      this.recomputeNetwork();
+      return { ok: true, msg: '区间快车已更新 · ' + w[2] + ' · 停 ' + stops.length + ' 站' };
     }
     setRouteModel(routeId, modelId, consist) {
       const r = this.routeById[routeId]; if (!r) return { ok: false, msg: '线路不存在' };
@@ -770,9 +900,14 @@
       if (this._shareHour !== clockHour) this._refreshHourShares(clockHour);
       const factor = 0.4 + 0.6 * this.sat / 100;
       const svc = this.serviceSec();
+      const actLines = {};
+      for (const r of this.routes) if (!r.closed && this.routeActive(r)) actLines[r.lineId] = 1;
+      this._activeLines = actLines;
       for (const n of this._builtList) {
         if (this._served && !this._served.stops[n]) continue;
         const st = this.stations[n]; if (!st.dests.length) continue;
+        // 该站所在线路若仅有区间快车且当前不在运行时段：不生成候车
+        if (!st.dests.some(d => actLines[d._line])) continue;
         // 运营时段外（首班前 / 末班后）不产生候车；首末班按该站实际交路经过时刻
         if (st._openAt != null && (svc < st._openAt || svc > st._closeAt)) continue;
         // 出发强度随站点属性与时段变化（早高峰居住区多、晚高峰就业区多），日总量已归一
@@ -811,7 +946,7 @@
       const activeLine = {};
       for (const t of this.trains) {
         if (t.state === 'IDLE') continue;
-        const r = this.routeById[t.routeId]; if (r && !r.closed) activeLine[r.lineId] = 1;
+        const r = this.routeById[t.routeId]; if (r && !r.closed && this.routeActive(r)) activeLine[r.lineId] = 1;
       }
       const noneActive = !Object.keys(activeLine).length;
       for (const n of this._builtList) {
@@ -846,9 +981,12 @@
       let remain = dt, guard = 0; const L = LINE[route.lineId];
       while (remain > 1e-6 && guard++ < 5) {
         if (t.state === 'IDLE') {
+          // 区间快车窗口外：直接按当前时钟校准回库等待，避免读档/快进跨时段后仍沉睡
+          if (route.service === 'shortturn' && !this.routeActive(route)) { t.timer = this.waitNextWindow(route); break; }
           // 回库待命：等到该方向首班时刻再上客出发
           const step = Math.min(remain, t.timer); t.timer -= step; remain -= step;
           if (t.timer <= 1e-6) {
+            if (!this.routeActive(route)) { t.timer = this.waitNextWindow(route); break; }
             this._boardAt(t, route, t.cur);
             t.state = 'DWELL';
             t.timer = clamp(P.dwellBaseSec + t._lastBoard / P.boardPerSec, P.dwellBaseSec, P.dwellMaxSec);
@@ -861,6 +999,9 @@
               if (!this.inService(route.lineId, t.dir)) {
                 // 末班已过（或首班未到）：不载客，回库等下一个运营时段
                 t.state = 'IDLE'; t.timer = this.waitNextService(route.lineId, t.dir);
+              } else if (!this.routeActive(route)) {
+                // 区间快车窗口外：回库等下一个高峰时段
+                t.state = 'IDLE'; t.timer = this.waitNextWindow(route);
               } else {
                 this._boardAt(t, route, t.cur);
                 t.state = 'DWELL';
@@ -871,6 +1012,10 @@
               if (atTerminal && !this.inService(route.lineId, t.dir)) {
                 // 终点站到了末班 / 首班前的时刻：不发车，回库待命
                 t.state = 'IDLE'; t.timer = this.waitNextService(route.lineId, t.dir);
+                continue;
+              }
+              if (atTerminal && !this.routeActive(route)) {
+                t.state = 'IDLE'; t.timer = this.waitNextWindow(route);
                 continue;
               }
               if (atTerminal) this._recordDeparture(route, t.dir);
@@ -894,6 +1039,11 @@
               this._alightAt(t, route, L.stations[t.cur]);
               t.onboard = {}; t.load = 0;
               t.state = 'TURN'; t.timer = P.turnSec;
+            } else if (!this.routeActive(route)) {
+              // 区间快车时段刚结束：空车通过至终点回库，不中途乘降
+              const nxt = t.cur + t.dir;
+              const seg = this.segs[route.lineId + ':' + Math.min(t.cur, nxt)];
+              t.state = 'RUN'; t.progress = 0; t.segId = seg.id; t.toIdx = nxt; t.runTime = this.segTravelSec(seg);
             } else if (isStop) {
               this._alightAt(t, route, L.stations[t.cur]);
               this._boardAt(t, route, t.cur);
@@ -1124,7 +1274,7 @@
         meta: { day: this.day, clock: this.clockString(), cash: Math.round(this.cash), sat: Math.round(this.sat), lines: this.routes.length, stations: Object.keys(this.stations).filter(n => this.stations[n].built).length },
         state: {
           day: this.day, dayTime: this.dayTime, simTime: this.simTime, cash: this.cash, sat: this.sat,
-          routes: this.routes.map(r => ({ id: r.id, lineId: r.lineId, fromIdx: r.fromIdx, toIdx: r.toIdx, modelId: r.modelId, consist: r.consist, headway: r.headway, service: r.service, first: r.first, last: r.last, trains: r.trains, departCount: r.departCount, lateCount: r.lateCount, lastDepart: r.lastDepart, boarded: r.boarded, rev: r.rev, createdDay: r.createdDay, benchmark: r.benchmark })),
+          routes: this.routes.map(r => ({ id: r.id, lineId: r.lineId, fromIdx: r.fromIdx, toIdx: r.toIdx, modelId: r.modelId, consist: r.consist, headway: r.headway, service: r.service, customStops: r.customStops, runWindow: r.runWindow, first: r.first, last: r.last, trains: r.trains, departCount: r.departCount, lateCount: r.lateCount, lastDepart: r.lastDepart, boarded: r.boarded, rev: r.rev, createdDay: r.createdDay, benchmark: r.benchmark })),
           trains: this.trains.map(t => ({ id: t.id, routeId: t.routeId, modelId: t.modelId, consist: t.consist, capacity: t.capacity, cur: t.cur, toIdx: t.toIdx, dir: t.dir, state: t.state, timer: t.timer, progress: t.progress, segId: t.segId, runTime: t.runTime, onboard: t.onboard, load: t.load })),
           stations: st, segs: sg, tasks: this.tasks, today: this.today, history: this.history,
           cumulative: this.cumulative, counters: this.counters, settings: this.settings, hourly: this.hourly, yearStats: this.yearStats,
@@ -1165,7 +1315,9 @@
           id, lineId: r.lineId, fromIdx: a, toIdx: b, modelId,
           consist: (r.consist === 'long' && MODEL[modelId].longOk) ? 'long' : 'std',
           headway: clampN(r.headway, P.minHeadwaySec, P.maxHeadwaySec, 480),
-          service: r.service === 'express' ? 'express' : 'local',
+          service: ['local', 'express', 'shortturn'].indexOf(r.service) >= 0 ? r.service : 'local',
+          customStops: Array.isArray(r.customStops) ? r.customStops.filter(x => Number.isInteger(x)) : null,
+          runWindow: Array.isArray(r.runWindow) && r.runWindow.length === 2 ? [num(r.runWindow[0], 25200), num(r.runWindow[1], 34200)] : null,
           first: num(r.first, 21600), last: num(r.last, 86400),
           trains: Array.isArray(r.trains) ? r.trains.filter(x => typeof x === 'string') : [],
           departCount: Math.max(0, int(r.departCount, 0)), lateCount: Math.max(0, int(r.lateCount, 0)),
@@ -1175,7 +1327,11 @@
         });
       }
       this.routes = routes; this.routeById = {};
-      for (const r of this.routes) { this.routeById[r.id] = r; this._buildStops(r); }
+      for (const r of this.routes) {
+        this.routeById[r.id] = r;
+        if (r.service === 'shortturn' && !r.runWindow) r.runWindow = SHORT_WINDOWS.am.slice(0, 2);
+        this._buildStops(r);
+      }
 
       // ---- 列车 ----
       const savedTrains = Array.isArray(s.trains) ? s.trains : [];
