@@ -1,7 +1,8 @@
-/* 口袋地铁 · 深圳 —— 纯逻辑仿真引擎（无 DOM，可在 Node 中运行） */
+/* 口袋地铁 —— 纯逻辑仿真引擎（无 DOM，可在 Node 中运行；按城市数据包实例化） */
 (function (root) {
   'use strict';
-  const D = (typeof module !== 'undefined' && module.exports) ? require('./data.js') : root.MetroData;
+  const DEFAULT_DATA = (typeof module !== 'undefined' && module.exports) ? require('./data.js') : root.MetroData;
+  function createMetroSimClass(D, keys) {
   const P = D.PARAMS;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const toInt = (v, d) => { const n = (typeof v === 'number') ? v : Number(v); return Number.isFinite(n) ? Math.round(n) : d; };
@@ -23,9 +24,9 @@
   };
   // ---------------- P0/P1：每日运营任务 / 城市事件 / 节日 / 成就 ----------------
   // 可承接大型演出 / 展会客流的枢纽站（用于「大客流」城市事件）
-  const VENUE_STATIONS = ['会展中心', '后海', '大运', '深圳湾公园', '世界之窗', '福田', '市民中心', '岗厦北'];
+  const VENUE_STATIONS = D.CITY && D.CITY.venueStations || ['会展中心', '后海', '大运', '深圳湾公园', '世界之窗', '福田', '市民中心', '岗厦北'];
   // 固定日期节日客流（按月/日，mul 为当日全网客流倍率）
-  const HOLIDAYS = [
+  const HOLIDAYS = (D.CITY && D.CITY.holidays) || [
     { m: 1, d: 1, name: '元旦', icon: '🎉', mul: 1.20, tip: '元旦假期客流较平日上升约 20%' },
     { m: 5, d: 1, d2: 3, name: '劳动节假期', icon: '🎉', mul: 1.25, tip: '劳动节假期客流较平日上升约 25%' },
     { m: 10, d: 1, d2: 7, name: '国庆黄金周', icon: '🎉', mul: 1.30, tip: '国庆黄金周客流较平日上升约 30%' },
@@ -56,8 +57,8 @@
     parent: { name: '带娃家长', ic: '🧸' },
   };
   const fmtInt = n => Math.round(Number(n) || 0).toLocaleString('en-US');
-  // 成就墙：cur(s) 返回进度值，达到 target 即解锁；trivia 为真实深圳地铁冷知识
-  const ACHV_DEFS = [
+  // 成就墙：cur(s) 返回进度值，达到 target 即解锁；判定函数由引擎持有，城市包只提供本地冷知识
+  const BASE_ACHV_DEFS = [
     { id: 'first_run', name: '首发列车', desc: '发出第一条交路', target: 1, cur: s => (s.routes.length > 0 ? 1 : 0), trivia: '2004 年 12 月 28 日，深圳地铁一期工程（1 号线罗湖—世界之窗、4 号线福田口岸—少年宫）开通试运营，深圳由此进入「地铁时代」。' },
     { id: 'pax_100k', name: '客流起步', desc: '单日客运量达到 10 万人次', target: 100000, cur: s => s.achv.stats.bestBoarded, trivia: '2019 年 5 月，深圳地铁自主研发的「车厢拥挤度智能显示系统」上线，可实时采集列车载重与位置信息，动态显示各车厢拥挤度。' },
     { id: 'pax_1m', name: '百万客流', desc: '单日客运量达到 100 万人次', target: 1000000, cur: s => s.achv.stats.bestBoarded, trivia: '2024 年是深圳地铁开通 20 周年，20 年累计运送乘客超过 206 亿人次。' },
@@ -87,6 +88,12 @@
     { id: 'ticket_10', name: '服务之星', desc: '累计妥善处置 10 条乘客诉求', target: 10, cur: s => (s.achv && s.achv.stats ? s.achv.stats.resolvedTickets : 0), trivia: '深圳地铁自 2018 年起在车站推行「服务之星」评选，以乘客满意度与现场处置效率为主要依据。' },
     { id: 'ticket_sat', name: '口碑回访', desc: '处置回访时满意度达到 95%', target: 1, cur: s => (s.achv && s.achv.stats && s.achv.stats.bestResolvedSat >= 95 ? 1 : 0), trivia: '深圳地铁多条线路在站台与车厢设置乘客意见二维码，建议可直达运营服务热线与站务处置流程。' },
   ];
+  const CITY_ACHV_TRIVIA = D.ACHV_TRIVIA || (D.ACHV_DEFS || []).map(x => x && x.trivia) || [];
+  const CITY_NAME = (D.CITY && D.CITY.name) || '深圳';
+  const ACHV_DEFS = BASE_ACHV_DEFS.map((a, i) => Object.assign({}, a, {
+    desc: a.desc.replace('深圳地铁', CITY_NAME + '地铁'),
+    trivia: CITY_ACHV_TRIVIA[i] || a.trivia,
+  }));
   const ACHV_BY_ID = {}; ACHV_DEFS.forEach(a => { ACHV_BY_ID[a.id] = a; });
   // 各小时方向耦合强度（0–23 时；6–10 时为早高峰，16–21 时为晚高峰）
   const MORNING_W = [0, 0, 0, 0, 0, 0.08, 0.45, 0.95, 1, 0.72, 0.25, 0.05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -115,10 +122,11 @@
       p.avg = (num / (den || 1)) || 1;
     }
   })();
-  const SAVE_KEY = 'pmetro.save.v1';
-  const SAVE_BACKUP_KEY = 'pmetro.save.backup';
-  const SAVE_CORRUPT_KEY = 'pmetro.save.corrupt';
-  const SAVE_SNAP_KEYS = ['pmetro.save.snap1', 'pmetro.save.snap2', 'pmetro.save.snap3'];
+  const K = keys || {};
+  const SAVE_KEY = K.main || 'pmetro.save.v1';
+  const SAVE_BACKUP_KEY = K.backup || 'pmetro.save.backup';
+  const SAVE_CORRUPT_KEY = K.corrupt || 'pmetro.save.corrupt';
+  const SAVE_SNAP_KEYS = K.snaps || ['pmetro.save.snap1', 'pmetro.save.snap2', 'pmetro.save.snap3'];
   // 存档“进度等级”：已铺通区间数 → 天数 → 保存时间。
   // 只以不可回退的建设/日历进度作单调保护：空新档/半截档不能覆盖更完整的进度，
   // 而玩家主动关线、减车等正常操作（区间数与天数不变、保存时间更新）仍可正常保存。
@@ -144,7 +152,9 @@
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-29r';
+      this.build = '2026-12-29s';
+      this.cityId = (D.CITY && D.CITY.id) || 'sz';
+      this.cityName = (D.CITY && D.CITY.name) || '深圳';
       this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
@@ -192,9 +202,10 @@
       this.settings = { dailyReport: true, oldPlayer: false, muted: false, sfx: true, waitBadge: true, heatMap: true, mapBase: 'road', tracks: [true, false, false, false, false, false], musicTrack: 0, weatherMode: 'random', weatherFx: true, weatherSfx: true };
       this.lastReport = null; this._satT = -1;
       this._builtList = []; this._builtKm = 0; this._building = new Set(); this._shareHour = -1;
-      this.buildDir = { L1: 1 };
-      this._buildDone('L1:0', true);
-      this.stations['罗湖'].built = true; this.stations['国贸'].built = true;
+      const firstLine = D.LINES[0];
+      this.buildDir = {}; this.buildDir[firstLine.id] = 1;
+      this._buildDone(firstLine.id + ':0', true);
+      this.stations[D.CITY.startStation || firstLine.stations[0]].built = true; this.stations[firstLine.stations[1]].built = true;
       this.tasks.current = D.TASKS[0].id;
       this._rebuildCaches();
       this.recomputeNetwork();
@@ -254,7 +265,7 @@
     dateString(day) { const p = this.dateParts(day); return p.y + '-' + String(p.m).padStart(2, '0') + '-' + String(p.d).padStart(2, '0'); }
     dateLabel(day) { const p = this.dateParts(day); return this.dateString(day) + ' 周' + ['日', '一', '二', '三', '四', '五', '六'][p.wd]; }
     hhmm(sec) { sec = ((sec % 86400) + 86400) % 86400; return String(Math.floor(sec / 3600)).padStart(2, '0') + ':' + String(Math.floor(sec % 3600 / 60)).padStart(2, '0'); }
-    /* 运营时间：各线按深圳地铁工作日首末班（data.js 的 op，out = 首站→末站方向，in = 末站→首站方向） */
+    /* 运营时间：各线按本城工作日首末班（data.js 的 op，out = 首站→末站方向，in = 末站→首站方向） */
     lineOp(lineId, dir) {
       const L = LINE[lineId]; const op = L && L.op;
       if (!op) return [21600, 86400];
@@ -754,6 +765,12 @@
       this.tasks.current = cur ? cur.id : null;
     }
     consumeTaskNotice() { const n = this._taskNotice || null; this._taskNotice = null; return n; }
+    // 通关判定：主线铺轨任务全部完成（以任务为主，避免尾站卡进度）；返回 { done, tasks, stations, totalStations, built }
+    cityProgress() {
+      const totalStations = D.STATIONS_LIST.length;
+      const built = this._builtList ? this._builtList.length : 0;
+      return { done: this.tasks.done.length >= D.TASKS.length, tasks: this.tasks.done.length, totalTasks: D.TASKS.length, stations: built, totalStations, built: built >= totalStations };
+    }
 
     /* ---------------- P0：每日动态任务 ---------------- */
     _demandPotential() {
@@ -1025,7 +1042,7 @@
       this.weather = w;
       (this._weatherNotices = this._weatherNotices || []).push({
         code: w.code, level: w.level, alert: w.alert, title: this.weatherInfo().name, live: true,
-        text: '深圳实况天气 · ' + this.weatherInfo().name + '：' + w.desc,
+        text: this.cityName + '实况天气 · ' + this.weatherInfo().name + '：' + w.desc,
       });
       return true;
     }
@@ -1395,7 +1412,7 @@
       }
       // 3) 满意度问卷（每 4 游戏小时最多 1 次，满意度显著低于 82 时）
       if (this.sat < 82 && this.simTime - (m.lastSurveyAt == null ? -1e9 : m.lastSurveyAt) >= 4 * 3600) {
-        const worst = this._builtList.length ? this._builtList[0] : '罗湖';
+        const worst = this._builtList.length ? this._builtList[0] : (D.CITY.startStation || D.LINES[0].stations[0]);
         const route = this._routeServing(worst);
         const snap = this._ticketSnapshot(worst, route);
         if (this._makeTicket('satisfaction', worst, route, null, snap)) m.lastSurveyAt = this.simTime;
@@ -2200,7 +2217,7 @@
         const g = t.onboard[key];
         if (g.alightAt === stationName) {
           if (g.dest === stationName) {
-            // 严格按深圳地铁现行里程分段票价结算（不加综合系数/车型系数）
+            // 严格按本城现行里程分段票价结算（不加综合系数/车型系数）
             const rev = D.fare(g.km) * g.count;
             this.cash += rev; this.today.revenue += rev; route.rev += rev; route.dayRev = (route.dayRev || 0) + rev; this.today.alighted += g.count;
           } else {
@@ -2455,7 +2472,7 @@
       const sg = {};
       for (const id in this.segs) { const x = this.segs[id]; sg[id] = { built: x.built, building: x.building, progress: x.progress, grade: x.grade, buildDur: x.buildDur, limit: x.limit, closed: x.closed }; }
       return JSON.stringify({
-        v: 1, build: this.build, savedAt: Date.now(),
+        v: 1, build: this.build, city: this.cityId, savedAt: Date.now(),
         meta: { day: this.day, clock: this.clockString(), cash: Math.round(this.cash), sat: Math.round(this.sat), lines: this.routes.length, stations: Object.keys(this.stations).filter(n => this.stations[n].built).length },
         state: {
           day: this.day, dayTime: this.dayTime, simTime: this.simTime, cash: this.cash, sat: this.sat,
@@ -2804,6 +2821,16 @@
   MetroSim.saveRank = saveRank;
   MetroSim.rankCmp = rankCmp;
   MetroSim.SAVE_KEYS = { main: SAVE_KEY, backup: SAVE_BACKUP_KEY, corrupt: SAVE_CORRUPT_KEY, snaps: SAVE_SNAP_KEYS };
+  return MetroSim;
+  }
+
+  const MetroSim = createMetroSimClass(DEFAULT_DATA);
+  MetroSim.createForCity = function (data, keys) {
+    const C = createMetroSimClass(data, keys);
+    C.createForCity = MetroSim.createForCity;
+    return C;
+  };
   root.MetroSim = MetroSim;
+  root.MetroDataDefault = DEFAULT_DATA;
   if (typeof module !== 'undefined' && module.exports) module.exports = MetroSim;
 })(typeof window !== 'undefined' ? window : globalThis);

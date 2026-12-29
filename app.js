@@ -1,11 +1,17 @@
-/* 口袋地铁 · 深圳 —— 界面与交互层 */
+/* 口袋地铁 —— 界面与交互层（多城市运行时） */
 (function () {
   'use strict';
-  const D = window.MetroData, P = D.PARAMS;
+  const MC = window.MetroCities;
+  let globalProgress = MC.loadGlobal();
+  let cityId = globalProgress.currentCity;
+  let cityDef = MC.get(cityId) || MC.CITIES[0];
+  let D = cityDef.data, P = D.PARAMS;
+  let keys = MC.cityKeys(cityId);
   const $ = id => document.getElementById(id);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   // 启动阶段不写盘：先核对全部存档来源，防止新空档覆盖旧进度（见 recoverFromIDB）
-  let sim = new MetroSim({ skipInitialSave: true });
+  let CitySim = MetroSim.createForCity(D, keys);
+  let sim = new CitySim({ skipInitialSave: true });
 
   /* ---- 城市标识：统一来自当前城市数据包，新增城市只需配置 CITY.logo / CITY.accent ---- */
   function cityLogoMark() {
@@ -25,12 +31,88 @@
     if (ab) ab.innerHTML = cityLogoMark();
     document.documentElement.style.setProperty('--city-accent', c.accent || '#1f9944');
     document.title = '口袋地铁 · ' + (c.name || '深圳');
+    // 城市专属 PWA 图标与清单：后续新增城市只需提供 icon-<id>-180/192/512.png 与 manifest-<id>.webmanifest
+    const ip = cityId === 'sz' ? 'icon-' : 'icon-' + cityId + '-';
+    const mf = 'manifest' + (cityId === 'sz' ? '' : '-' + cityId) + '.webmanifest';
+    const at = document.querySelector('link[rel="apple-touch-icon"]'), ic = document.querySelector('link[rel="icon"]'), ml = document.querySelector('link[rel="manifest"]');
+    if (at) at.href = ip + '180.png';
+    if (ic) ic.href = ip + '192.png';
+    if (ml) ml.href = mf;
   }
-  window.__metro = { get sim() { return sim; }, get view() { return view; }, get ui() { return ui; }, get audio() { return AudioBox; }, get weatherFx() { return WeatherFX; }, get weatherAudio() { return WeatherAudio; }, get mailDigest() { return mailDigest; }, renderCityBrand };
 
-  const AUTO = MetroSim.SAVE_KEYS.main, BACKUP = MetroSim.SAVE_KEYS.backup, SNAPS = MetroSim.SAVE_KEYS.snaps;
-  const IDB_BOOT_KEYS = ['autosave', 'snapshot_best'];
-  const IDB_KEYS = ['autosave', 'snapshot_best', 'snap1', 'snap2', 'snap3'];
+  /* ---- 多城市：通关解锁、按城独立存档、城市图鉴 ---- */
+  function cityBadge(id) { return globalProgress.badges[id] || (globalProgress.badges[id] = { cleared: false }); }
+  function checkCityUnlock() {
+    if (!sim.cityProgress || !sim.cityProgress().done) return;
+    const b = cityBadge(cityId);
+    if (b.cleared) return;
+    b.cleared = true; b.clearedDay = sim.day; b.boarded = Math.round(sim.cumulative + sim.today.boarded);
+    globalProgress.totalBoarded = Math.round((globalProgress.totalBoarded || 0) + b.boarded);
+    MC.saveGlobal(globalProgress);
+    showUnlockCity();
+  }
+  async function switchCity(id) {
+    const c = MC.get(id);
+    if (!c || !c.ready) { toast('该城市仍在筹备中'); return; }
+    if (globalProgress.unlocked.indexOf(id) < 0) { toast('完成当前城市全部铺轨任务后即可选择下一座城市'); return; }
+    if (id === cityId) { closeSheet(); return; }
+    try { sim.save(); flushMirror(); if (cloudDirty) cloudFlush(true); } catch (e) {}
+    cityId = id; cityDef = c; D = c.data; P = D.PARAMS;
+    keys = MC.cityKeys(id);
+    AUTO = keys.main; BACKUP = keys.backup; SNAPS = keys.snaps;
+    globalProgress.currentCity = id; MC.saveGlobal(globalProgress);
+    CitySim = MetroSim.createForCity(D, keys);
+    sim = new CitySim({ skipInitialSave: true });
+    bindSimCallbacks();
+    try {
+      cloudState.code = ''; cloudState.ready = false; cloudState.started = false; cloudState.uploadedOnce = false;
+      cloudState.lastError = ''; cloudState.busy = false; cloudPending = null; cloudDirty = false;
+      if (cloudTimer) { clearTimeout(cloudTimer); cloudTimer = null; }
+      const u = new URL(location.href); if (u.searchParams.has('save')) { u.searchParams.delete('save'); history.replaceState(null, '', u.pathname + '?' + u.searchParams.toString() + u.hash); }
+    } catch (e) {}
+    rebuildCityGeometry();
+    ui.sheet = null; ui.selStation = D.CITY.startStation || D.LINES[0].stations[0];
+    renderCityBrand();
+    _recoveryDone = false; _recoveryRunning = false;
+    recoverFromIDB();
+    updateHud(true); fitView(true, true); closeSheet(); syncWeatherChip();
+    toast('已切换至 ' + D.CITY.name + ' · ' + (sim.day > 1 ? ('第 ' + sim.day + ' 天') : '新档'), 2400);
+  }
+  function showUnlockCity() {
+    const pool = ['bj', 'sh', 'gz', 'cd', 'hk'].map(id => MC.get(id)).filter(Boolean);
+    const cands = pool.filter(c => globalProgress.unlocked.indexOf(c.id) < 0);
+    let h = '<div class="sheet-sub">恭喜完成 ' + esc(D.CITY.name) + ' 全部铺轨任务 · 选择下一座城市</div>';
+    h += '<div class="card"><div class="card-name">解锁顺序由你决定</div><div class="meta">每完成一座城市的全部 ' + D.TASKS.length + ' 条铺轨主线任务，即可从候选池中任选一座解锁；已解锁城市可随时回切，进度与存档各自独立。</div></div>';
+    if (!cands.length) h += '<div class="card"><div class="meta">全部已上线城市均已解锁，可在城市图鉴中自由切换。</div></div>';
+    else {
+      h += '<div class="chips">';
+      for (const c of cands) h += '<button class="chip ' + (c.ready ? 'active' : '') + '" data-act="unlock-city" data-id="' + c.id + '"' + (c.ready ? '' : ' disabled') + '>' + esc(c.name) + (c.ready ? ' · 可解锁' : ' · 筹备中') + '</button>';
+      h += '</div>';
+    }
+    h += '<button class="btn block ghost" data-act="close-report" style="margin-top:10px">稍后再选</button>';
+    $('modalCard').innerHTML = h; $('modal').hidden = false;
+  }
+  function renderCities() {
+    let h = '<div class="sheet-sub">城市图鉴 · 已解锁 ' + globalProgress.unlocked.length + ' / ' + MC.CITIES.length + ' 座 · 各城进度与存档独立</div>';
+    h += '<div class="card"><div class="card-row"><div class="card-name">累计运送乘客</div><span class="pill blue">' + fm(globalProgress.totalBoarded || 0) + ' 人次</span></div>';
+    h += '<div class="meta">完成某城全部铺轨任务后点亮城市徽章，并可从候选池任选下一座已上线城市解锁。</div></div>';
+    for (const c of MC.CITIES) {
+      const unlocked = globalProgress.unlocked.indexOf(c.id) >= 0;
+      const b = globalProgress.badges[c.id] || {};
+      const cur = c.id === cityId;
+      h += '<div class="card"><div class="card-row"><div class="card-name">' + esc(c.name) + (cur ? ' <span class="pill on">当前</span>' : unlocked ? ' <span class="pill blue">已解锁</span>' : ' <span class="pill off">' + (c.ready ? '待解锁' : '筹备中') + '</span>') + '</div>';
+      if (unlocked && c.ready && !cur) h += '<button class="btn soft small" data-act="switch-city" data-id="' + c.id + '">切换</button>';
+      h += '</div><div class="meta">' + esc(c.logoName || (c.name + '地铁')) + (b.cleared ? ' · 徽章已点亮（第 ' + b.clearedDay + ' 天通关，累计 ' + fm(b.boarded || 0) + ' 人次）' : unlocked ? ' · 待完成全部铺轨任务' : ' · 通关上一城市后可自由选择') + '</div></div>';
+    }
+    h += '<button class="btn block ghost" data-act="close-sheet" style="margin-top:6px">返回</button>';
+    return h;
+  }
+  window.__metro = { get sim() { return sim; }, get view() { return view; }, get ui() { return ui; }, get audio() { return AudioBox; }, get weatherFx() { return WeatherFX; }, get weatherAudio() { return WeatherAudio; }, get mailDigest() { return mailDigest; }, get cityId() { return cityId; }, get cityDef() { return cityDef; }, get keys() { return keys; }, get globalProgress() { return globalProgress; }, renderCityBrand, switchCity, checkCityUnlock, showUnlockCity, renderCities, cloudCodeKey };
+
+  let AUTO = keys.main, BACKUP = keys.backup, SNAPS = keys.snaps;
+  function idbKeys() { return { autosave: keys.idb + 'autosave', snapshot_best: keys.idb + 'snapshot_best', snaps: [1, 2, 3].map(i => keys.idb + 'snap' + i) }; }
+  function idbBootKeys() { const k = idbKeys(); return [k.autosave, k.snapshot_best]; }
+  function idbAllKeys() { const k = idbKeys(); return [k.autosave, k.snapshot_best].concat(k.snaps); }
   const LS = {
     get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
     set(k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } },
@@ -101,14 +183,15 @@
       return SaveDB.put(key, json).then(function (ok) { return !!ok; });
     }).catch(function () { return false; });
   }
-  function saveBestSnapshot(json) { putIfBetter('snapshot_best', json); }
+  function saveBestSnapshot(json) { putIfBetter(idbKeys().snapshot_best, json); }
   function flushMirror() {
     _idbTimer = null;
     const j = _idbPending; _idbPending = null;
-    if (j) putIfBetter('autosave', j);
+    if (j) putIfBetter(idbKeys().autosave, j);
     const s = _snapPending; _snapPending = null;
     if (s) saveBestSnapshot(s);
   }
+  function bindSimCallbacks() {
   sim.onSave = function (json) {
     _idbPending = json;
     if (!_booting && !_idbTimer) _idbTimer = setTimeout(flushMirror, 250);
@@ -123,6 +206,8 @@
     if (_warnedStorage) return; _warnedStorage = true;
     setTimeout(function () { try { toast('当前浏览器无法写入本地存储（无痕模式或存储受限），进度可能无法保留，建议退出无痕模式', 3600); } catch (e) {} }, 0);
   };
+  }
+  bindSimCallbacks();
   // 汇总所有存档来源，按「已铺通区间 → 天数 → 交路 → 列车 → 保存时间」排序，取进度最完整且可正常读取的一份
   function localCandidates() {
     const out = [];
@@ -171,7 +256,7 @@
     const release = setTimeout(function () { _booting = false; }, 2500);
     let tries = 0;
     const attempt = function () {
-      Promise.all(IDB_BOOT_KEYS.map(k => SaveDB.getStrict(k).then(raw => ({
+      Promise.all(idbBootKeys().map(k => SaveDB.getStrict(k).then(raw => ({
         tag: k === 'autosave' ? '本地数据库镜像' : ('本地数据库·' + k),
         raw: raw == null ? null : raw, rank: typeof raw === 'string' ? MetroSim.saveRank(raw) : [-1, -1, -1],
       })))).then(function (idb) {
@@ -192,7 +277,7 @@
     attempt();
   }
   function scanAndRecover() {
-    readIDB(IDB_KEYS).then(function (idb) {
+    readIDB(idbAllKeys()).then(function (idb) {
       const all = localCandidates().concat(idb.filter(x => typeof x.raw === 'string'));
       const ok = applyBestCandidate(all, false);
       if (!ok) toast('已检查全部存档：当前即为最完整进度（第 ' + sim.day + ' 天）', 2000);
@@ -209,7 +294,8 @@
     oauthRelayBaseUrl: 'https://www.workbuddy.cn/v2/as/genie-baas/oauth',
     publishableKey: 'wbpk_93myRV6Cu7OFUbwZfMpISL_XznjfpOB7VNHytW9s3RJvypMoI8V0swI',
   };
-  const CLOUD_CODE_KEY = 'pmetro.cloud.code';
+  // 同步码按城市隔离：深圳保留旧键以兼容老玩家，新城市使用独立键
+  function cloudCodeKey() { return keys.idb ? 'pmetro.cloud.code.' + cityId : 'pmetro.cloud.code'; }
   const CLOUD_CODE_RE = /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/;
   const CLOUD_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const cloudState = { client: null, code: '', ready: false, busy: false, started: false, lastSync: 0, lastError: '', cloudMeta: null, lastPushRank: null, uploadedOnce: false, fromUrl: false };
@@ -251,7 +337,7 @@
     try { const u = new URL(location.href); if (cloudState.code) u.searchParams.set('save', cloudState.code); return u.toString(); } catch (e) { return location.href; }
   }
   function cloudValidSave(raw) {
-    try { const probe = new MetroSim({ loadSave: false, skipInitialSave: true }); probe.loadState(raw); return true; } catch (e) { return false; }
+    try { const probe = new CitySim({ loadSave: false, skipInitialSave: true }); probe.loadState(raw); return true; } catch (e) { return false; }
   }
   // 存档 JSON 约 90–160KB，上传前用浏览器内置 gzip 压缩再 base64（通常缩到约 1/8）；旧版 Safari 无 CompressionStream 时自动回落明文
   function bytesToB64(u8) { let s = ''; const CH = 0x8000; for (let i = 0; i < u8.length; i += CH) s += String.fromCharCode.apply(null, u8.subarray(i, Math.min(u8.length, i + CH))); return btoa(s); }
@@ -296,8 +382,13 @@
       return { ok: true, res: out || null };
     } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
   }
+  function cloudSameCity(raw) {
+    try { const j = JSON.parse(raw); return !j.city || j.city === cityId; } catch (e) { return false; }
+  }
   async function cloudAdopt(row, quiet) {
-    if (!row || typeof row.payload !== 'string' || !cloudValidSave(row.payload)) return false;
+    if (!row || typeof row.payload !== 'string') return false;
+    if (!cloudSameCity(row.payload)) { toast('该同步码属于其他城市，请先在对应城市使用', 2400); return false; }
+    if (!cloudValidSave(row.payload)) return false;
     const cur = MetroSim.saveRank(sim.serialize());
     const cr = MetroSim.saveRank(row.payload);
     if (cr[0] < 0 || MetroSim.rankCmp(cr, cur) <= 0) return false;
@@ -338,6 +429,7 @@
     try {
       const row = await cloudFetch(cloudState.code);
       if (!row.ok) { cloudState.lastError = row.error || '读取失败'; return; }
+      if (row.row && !cloudSameCity(row.row.payload)) { cloudState.lastError = '该同步码属于其他城市'; return; }
       if (row.row && cloudValidSave(row.row.payload)) {
         cloudState.cloudMeta = { day: row.row.day, built: row.row.built, savedAt: row.row.savedAt };
         const curRank = MetroSim.saveRank(sim.serialize());
@@ -379,10 +471,10 @@
     if (!cloudAvailable() || !cloudClient()) return;
     cloudState.started = true;
     const urlCode = cloudUrlCode();
-    let code = urlCode || normalizeCloudCode(LS.get(CLOUD_CODE_KEY));
+    let code = urlCode || normalizeCloudCode(LS.get(cloudCodeKey()));
     if (!code) code = newCloudCode();
     cloudState.code = code; cloudState.fromUrl = !!urlCode;
-    LS.set(CLOUD_CODE_KEY, code); cloudSetUrlCode(code);
+    LS.set(cloudCodeKey(), code); cloudSetUrlCode(code);
     cloudState.ready = true;
     cloudReconcile(true).then(function () {
       if (cloudState.uploadedOnce && !cloudState.fromUrl) renderSaveIfOpen();
@@ -395,6 +487,7 @@
       const r = await cloudFetch(code);
       if (!r.ok) { toast('读取云端失败：' + (r.error || '网络异常')); return; }
       if (!r.row) { toast('同步码 ' + code + ' 暂无云端存档'); return; }
+      if (!cloudSameCity(r.row.payload)) { toast('该同步码属于其他城市，请切换到对应城市后恢复', 2600); return; }
       if (!cloudValidSave(r.row.payload)) { toast('云端存档无效或已损坏，未做改动'); return; }
       const cur = MetroSim.saveRank(sim.serialize()), cr = MetroSim.saveRank(r.row.payload);
       if (MetroSim.rankCmp(cr, cur) <= 0) {
@@ -402,7 +495,7 @@
         return;
       }
       if (!window.confirm('从云端恢复将覆盖本机当前进度（云端：第 ' + r.row.day + ' 天 · 已铺 ' + r.row.built + ' 段）。\n确认继续？')) return;
-      cloudState.code = code; LS.set(CLOUD_CODE_KEY, code); cloudSetUrlCode(code);
+      cloudState.code = code; LS.set(cloudCodeKey(), code); cloudSetUrlCode(code);
       try { sim.loadState(r.row.payload); sim.save(); } catch (e) { toast('云端存档读取失败'); return; }
       cloudState.cloudMeta = { day: r.row.day, built: r.row.built, savedAt: r.row.savedAt };
       cloudState.lastPushRank = cr; cloudState.lastError = ''; cloudState.lastSync = Date.now(); cloudState.uploadedOnce = true;
@@ -562,6 +655,12 @@
       }
     },
   ];
+  // 城市包可覆盖曲名与文案，音乐本身（音符/编曲）保持共用
+  function trackOf(idx) {
+    const t = MUSIC_TRACKS[idx] || MUSIC_TRACKS[0];
+    const ov = (D.CITY && D.CITY.music && D.CITY.music[idx]) || {};
+    return ov.name || ov.desc || ov.style ? Object.assign({}, t, ov) : t;
+  }
   const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
 
   const AudioBox = {
@@ -606,7 +705,7 @@
       if (c.state === 'suspended') { try { const p = c.resume(); if (p && p.catch) p.catch(function () {}); } catch (e) {} }
       const m = c.createGain(); m.gain.setValueAtTime(0.0001, c.currentTime); m.connect(c.destination);
       try { m.gain.exponentialRampToValueAtTime(0.8, c.currentTime + 0.9); } catch (e) { m.gain.value = 0.8; }
-      this.master = m; this._cur = idx; this._tr = MUSIC_TRACKS[idx];
+      this.master = m; this._cur = idx; this._tr = trackOf(idx);
       this._step = 0; this._nextTime = c.currentTime + 0.08; this.playing = true;
       this.tick();
       this.timer = setInterval(() => { if (this.gen === gen) this.tick(); }, 80);
@@ -773,7 +872,7 @@
     AudioBox.play(s.musicTrack || 0);
   }
   function musicStatusText() {
-    const s = sim.settings || {}; const m = MUSIC_TRACKS[s.musicTrack || 0] || MUSIC_TRACKS[0];
+    const s = sim.settings || {}; const m = trackOf(s.musicTrack || 0);
     return s.muted ? '已关闭' : (m.name + ' · ' + m.style);
   }
 
@@ -839,7 +938,7 @@
 
   /* ---------------- 状态 ---------------- */
   const ui = {
-    sheet: null, args: {}, selStation: '罗湖',
+    sheet: null, args: {}, selStation: '',
     dispatch: { model: 'a6', consist: 'std', dir: null, hw: 480, service: 'local' },
     buildGrade: 80, segGrades: {}, modelTarget: 'dispatch', modelConsist: 'std', changeRouteId: null, mailFilter: 'all',
     autoOpen: false, autoArmed: false,
@@ -865,7 +964,15 @@
     dLng = (dLng * 180.0) / (a / sm * Math.cos(radLat) * Math.PI);
     return [lng + dLng, lat + dLat];
   }
-  D.STATIONS_LIST.forEach(s => { const g = wgs2gcj(s.lng, s.lat); ST[s.name] = { x: (g[0] - 114.05) * 102.5, y: -(g[1] - 22.60) * 111.0 }; });
+  function rebuildCityGeometry() {
+    Object.keys(ST).forEach(k => delete ST[k]);
+    const o = (D.CITY && D.CITY.origin) || [104.05, 30.63];
+    MAP_LNG0 = GEO_LNG0 = o[0]; MAP_LAT0 = GEO_LAT0 = o[1];
+    D.STATIONS_LIST.forEach(s => { const g = wgs2gcj(s.lng, s.lat); ST[s.name] = { x: (g[0] - o[0]) * 102.5, y: -(g[1] - o[1]) * 111.0 }; });
+    Object.keys(GEO).forEach(k => delete GEO[k]);
+    Object.keys(lineCache).forEach(k => delete lineCache[k]);
+    if (typeof TILES !== 'undefined' && TILES.cache) TILES.cache.clear();
+  }
   const view = { cx: 0, cy: 0, scale: 18, inited: false, shiftY: 0, shiftTarget: 0 };
   let minScale = 6;
 
@@ -961,7 +1068,7 @@
     if (!view.inited) { fitView(false, true); view.inited = true; }
   }
   function fitView(all, keep, minSpan) {
-    const names = all ? D.STATIONS_LIST.map(s => s.name) : (sim._builtList && sim._builtList.length ? sim._builtList.slice() : ['罗湖', '国贸']);
+    const names = all ? D.STATIONS_LIST.map(s => s.name) : (sim._builtList && sim._builtList.length ? sim._builtList.slice() : [D.CITY.startStation || D.LINES[0].stations[0], D.LINES[0].stations[1]]);
     let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
     for (const n of names) { const p = ST[n]; if (!p) continue; minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y); }
     if (!all) {
@@ -985,7 +1092,7 @@
 
   /* ---- 真实线形几何：data.js 的 LINE.geo（每区间 lng/lat 扁平点列）→ 世界坐标（km）平滑曲线 + 弧长表 ---- */
   const GEO = {};
-  const GEO_KX = 102.5, GEO_KY = 111.0, GEO_LNG0 = 114.05, GEO_LAT0 = 22.60;
+  const GEO_KX = 102.5, GEO_KY = 111.0; let GEO_LNG0 = 104.05, GEO_LAT0 = 30.63;
   function chaikin(pts, iters) {
     let P = pts;
     for (let it = 0; it < iters; it++) {
@@ -1320,8 +1427,10 @@
   }
 
   /* ---- 真实地图底图：高德在线瓦片（路网 style=8 / 卫星 style=6）；离线或加载失败自动回退标准底图 ---- */
-  const MAP_W = 102.5, MAP_H = 111.0, MAP_LNG0 = 114.05, MAP_LAT0 = 22.60; // 与 ST 坐标同一线性投影：1° 经度=102.5 km，1° 纬度=111 km
+  const MAP_W = 102.5, MAP_H = 111.0; let MAP_LNG0 = 104.05, MAP_LAT0 = 30.63; // 与 ST 坐标同一线性投影：1° 经度=102.5 km，1° 纬度=111 km
   const TILES = { cache: new Map(), failed: 0, ok: 0 };
+  // 所有几何全局量声明完毕后初始化当前城市的站点投影与底图原点
+  rebuildCityGeometry();
   function mercXf(lng, z) { return (lng + 180) / 360 * 256 * Math.pow(2, z); }
   function mercYf(lat, z) { const s = Math.sin(lat * Math.PI / 180); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * 256 * Math.pow(2, z); }
   function invMercLat(py, z) { const n = Math.PI - 2 * Math.PI * py / (256 * Math.pow(2, z)); return 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n))); }
@@ -1939,6 +2048,7 @@
       case 'achv': { const al = sim.achvList(); title = '成就墙 ' + al.filter(a => a.done).length + '/' + al.length; body = renderAchv(al); break; }
       case 'mail': title = '乘客来信'; body = renderMail(); break;
       case 'events': title = '城市动态'; body = renderEvents(); break;
+      case 'cities': title = '城市图鉴'; body = renderCities(); break;
     }
     $('sheetTitle').textContent = title;
     const scroll = $('sheetBody').scrollTop;
@@ -2006,9 +2116,9 @@
     if (d && d.tasks.length) h += '<div class="card hl daily-card">' + d.tasks.map((t, i) => dailyTaskHTML(t, i)).join('') + '</div>';
     else h += '<div class="card"><div class="meta" style="margin:0">今日暂无运营任务</div></div>';
     const al = sim.achvList(); const aDone = al.filter(a => a.done).length;
-    h += '<div class="card"><button class="set-row" data-act="open-achv"><div class="set-main"><b>成就墙 · ' + aDone + ' / ' + al.length + '</b><small>运营里程碑与深圳地铁冷知识 · 点击查看</small></div><span class="arrow">›</span></button></div>';
+    h += '<div class="card"><button class="set-row" data-act="open-achv"><div class="set-main"><b>成就墙 · ' + aDone + ' / ' + al.length + '</b><small>运营里程碑与' + esc(D.CITY.name || '本城') + '地铁冷知识 · 点击查看</small></div><span class="arrow">›</span></button></div>';
     h += '<div class="sec">铺轨任务 · ' + sim.tasks.done.length + '/' + D.TASKS.length + '</div>';
-    if (!sim.settings.oldPlayer) h += '<div class="card hl"><div class="card-name">新手引导 <span class="pill blue">第 1 天</span></div><div class="meta">① 点地图上的「罗湖」→ 选择车型与方向 → 发车；② 在「建设」铺轨到下一站，完工后点地图上绿色「通车」气泡或新站即可自动通车；③ 每日 06:00 结算并弹出日报；④ 完成「今日运营任务」可额外领取财政拨款。</div></div>';
+    if (!sim.settings.oldPlayer) h += '<div class="card hl"><div class="card-name">新手引导 <span class="pill blue">第 1 天</span></div><div class="meta">① 点地图上的「' + esc(D.CITY.startStation || D.LINES[0].stations[0]) + '」→ 选择车型与方向 → 发车；② 在「建设」铺轨到下一站，完工后点地图上绿色「通车」气泡或新站即可自动通车；③ 每日 06:00 结算并弹出日报；④ 完成「今日运营任务」可额外领取财政拨款。</div></div>';
     for (const t of D.TASKS) {
       const done = sim.taskDone(t.id), cur = sim.tasks.current === t.id;
       h += '<div class="card ' + (cur ? 'hl' : '') + (done ? ' dim' : '') + '">' +
@@ -2017,7 +2127,7 @@
         '<div class="meta">' + (done ? '已完成' : '下一步：' + esc(t.desc)) + '</div></div>';
     }
     if (sim.tasks.current) h += '<button class="btn block big orange" data-act="goto-build">前往建设 · 铺通 ' + esc(sim.task(sim.tasks.current).desc.replace('铺通 ', '')) + '</button>';
-    else h += '<div class="empty">全部铺轨任务完成，继续自由经营深圳地铁网吧。</div>';
+    else h += '<div class="empty">全部铺轨任务完成，继续自由经营' + esc(D.CITY.name || '本城') + '地铁网吧。</div>';
     return h;
   }
 
@@ -2025,7 +2135,7 @@
   function renderAchv(list) {
     list = list || sim.achvList();
     const doneN = list.filter(a => a.done).length;
-    let h = '<div class="sheet-sub">共 ' + list.length + ' 项成就 · 已达成 ' + doneN + ' 项 · 达成后解锁对应的深圳地铁冷知识</div>';
+    let h = '<div class="sheet-sub">共 ' + list.length + ' 项成就 · 已达成 ' + doneN + ' 项 · 达成后解锁对应的' + esc(D.CITY.name || '本城') + '地铁冷知识</div>';
     h += '<div class="card"><div class="card-row"><div class="card-name">收集进度</div><span class="pill ' + (doneN >= list.length ? 'on' : 'blue') + '">' + doneN + ' / ' + list.length + '</span></div><div class="bar ' + (doneN >= list.length ? 'green' : '') + '"><i style="width:' + Math.round(doneN / Math.max(1, list.length) * 100) + '%"></i></div></div>';
     for (const a of list) {
       const pct = a.target > 1 ? Math.round(clamp(a.cur / a.target, 0, 1) * 100) : (a.done ? 100 : 0);
@@ -2033,7 +2143,7 @@
         '<div class="card-row"><div class="card-name"><span class="achv-medal">' + (a.done ? '🏆' : '🔒') + '</span>' + esc(a.name) + '</div>' + (a.done ? '<span class="pill on">第 ' + a.day + ' 天达成</span>' : '<span class="pill off">未达成</span>') + '</div>' +
         '<div class="meta">' + esc(a.desc) + (a.target > 1 ? ' · ' + fm(Math.min(a.cur, a.target)) + ' / ' + fm(a.target) : '') + '</div>' +
         (a.target > 1 && !a.done ? '<div class="bar"><i style="width:' + pct + '%"></i></div>' : '') +
-        '<div class="achv-trivia">' + (a.done ? '💡 ' + esc(a.trivia) : '达成后解锁深圳地铁冷知识') + '</div></div>';
+        '<div class="achv-trivia">' + (a.done ? '💡 ' + esc(a.trivia) : '达成后解锁' + esc(D.CITY.name || '本城') + '地铁冷知识') + '</div></div>';
     }
     return h;
   }
@@ -2333,7 +2443,7 @@
     let h = '<div class="sheet-sub">选择起点与途经站，确认车型与时刻后开通</div><div class="sec">选择线路</div><div class="chips">';
     for (const id of ids) { const l = sim.line(id); h += '<button class="chip ' + (nl.lineId === id ? 'on' : '') + '" data-act="nl-line" data-id="' + id + '"><span class="dot" style="background:' + l.color + '"></span>' + l.name + ' ' + l.nick + '</button>'; }
     h += '</div>';
-    h += '<div class="meta" style="margin:2px 2px 0">运营时间（深圳地铁工作日时刻）：' + opDetail(nl.lineId) + '</div>';
+    h += '<div class="meta" style="margin:2px 2px 0">运营时间（' + esc(D.CITY.name || '本城') + '地铁工作日时刻）：' + opDetail(nl.lineId) + '</div>';
     h += '<div class="sec">起点站 / 终点站</div><div class="consist-row">';
     h += '<div class="consist"><b style="font-size:11px;color:#7c8b9d;font-weight:600">起点站</b><select id="nlFrom" data-change="nl-from" style="width:100%;margin-top:4px;border:0;background:transparent;font-size:13px;font-weight:800;outline:none">' + builtIdx.map(i => '<option value="' + i + '" ' + (i === nl.fromIdx ? 'selected' : '') + '>' + L.stations[i] + '</option>').join('') + '</select></div>';
     h += '<div class="consist"><b style="font-size:11px;color:#7c8b9d;font-weight:600">终点站</b><select id="nlTo" data-change="nl-to" style="width:100%;margin-top:4px;border:0;background:transparent;font-size:13px;font-weight:800;outline:none">' + builtIdx.map(i => '<option value="' + i + '" ' + (i === nl.toIdx ? 'selected' : '') + '>' + L.stations[i] + '</option>').join('') + '</select></div></div>';
@@ -2352,7 +2462,7 @@
     const L = sim.line(r.lineId);
     const builtIdx = []; for (let i = 0; i < L.stations.length; i++) if (sim.stations[L.stations[i]].built) builtIdx.push(i);
     let h = '<div class="sheet-sub">' + lineTag(r.lineId) + ' ' + esc(sim.routeName(r)) + ' · 在跑 ' + r.trains.length + ' 列</div>';
-    h += '<div class="card" style="margin-bottom:8px"><div class="meta" style="margin:0">运营时间（深圳地铁工作日时刻）：' + opDetail(r.lineId) + '。首班前与末班后列车回库停运，不载客；次日首班恢复。</div></div>';
+    h += '<div class="card" style="margin-bottom:8px"><div class="meta" style="margin:0">运营时间（' + esc(D.CITY.name || '本城') + '地铁工作日时刻）：' + opDetail(r.lineId) + '。首班前与末班后列车回库停运，不载客；次日首班恢复。</div></div>';
     h += '<div class="sec">运行区间</div><div class="consist-row"><div class="consist"><b style="font-size:11px;color:#7c8b9d;font-weight:600">起点站</b><select data-change="rs-from" style="width:100%;margin-top:4px;border:0;background:transparent;font-size:13px;font-weight:800">' + builtIdx.map(i => '<option value="' + i + '" ' + (i === r.fromIdx ? 'selected' : '') + '>' + L.stations[i] + '</option>').join('') + '</select></div><div class="consist"><b style="font-size:11px;color:#7c8b9d;font-weight:600">终点站</b><select data-change="rs-to" style="width:100%;margin-top:4px;border:0;background:transparent;font-size:13px;font-weight:800">' + builtIdx.map(i => '<option value="' + i + '" ' + (i === r.toIdx ? 'selected' : '') + '>' + L.stations[i] + '</option>').join('') + '</select></div></div>';
     h += '<div class="foot-note">修改区间会立即使列车回到两端重新发车；用于把交路延长到新铺通的站。</div>';
     h += '<div class="sec">发车间隔</div><div class="chips">' + [120, 180, 300, 480].map(v => '<button class="chip ' + (r.headway === v ? 'on' : '') + '" data-act="rs-hw" data-id="' + v + '">' + (v / 60) + ' 分钟</button>').join('') + '</div>';
@@ -2628,7 +2738,7 @@
       '<div class="bar ' + (stats.unbuilt ? '' : 'green') + '"><i style="width:' + pct + '%"></i></div>' +
       '<div class="meta" style="margin-top:6px">已建成 ' + stats.built + '/' + stats.total + ' 座（' + pct + '%）· 已通车 ' + stats.served + ' 座' + (stats.waitOpen ? ' · 待通车 ' + stats.waitOpen + ' 座（通车后才产生客流）' : '') + ' · 在建 ' + stats.building + ' 段 · 当前可开工 ' + stats.ready + ' 段</div></div>';
     h += '<div class="chips" style="margin-bottom:8px">' + [['all', '全部 ' + stats.total], ['unbuilt', '尚未建设 ' + stats.unbuilt], ['built', '已建成 ' + stats.built]].map(it => '<button class="chip ' + (f === it[0] ? 'on' : '') + '" data-act="st-filter" data-id="' + it[0] + '">' + it[1] + '</button>').join('') + '</div>';
-    h += '<input id="stSearch" placeholder="搜索车站名，如 车公庙 / 罗湖" value="' + esc(ui.stationsQuery) + '" style="width:100%;padding:10px 12px;border:1px solid #e3ebf3;border-radius:12px;background:#fff;font-size:12px;outline:none;margin-bottom:8px">';
+    h += '<input id="stSearch" placeholder="搜索车站名，如 ' + esc(D.LINES[0].stations[1]) + ' / ' + esc(D.LINES[0].stations[2]) + '" value="' + esc(ui.stationsQuery) + '" style="width:100%;padding:10px 12px;border:1px solid #e3ebf3;border-radius:12px;background:#fff;font-size:12px;outline:none;margin-bottom:8px">';
     h += '<div id="stList">' + stListHTML() + '</div>';
     return h;
   }
@@ -2650,7 +2760,7 @@
     h += '<div class="btn-row" style="margin-bottom:10px"><button class="btn soft small" data-act="open-events">城市动态' + (evAct.length ? '（' + evAct.length + '）' : '') + '</button><button class="btn soft small" data-act="open-mail">乘客来信' + (sim.mail && sim.mail.unread ? '（' + sim.mail.unread + '）' : '') + '</button><button class="btn soft small" data-act="open-achv">成就墙</button></div>';
     const avgTicket = sim.today.boarded > 0 ? sim.today.revenue / sim.today.boarded : 0;
     const pp = D.PARAMS;
-    h += '<div class="card"><div class="card-row"><div class="card-name">客流口径</div><span class="pill blue">' + fm(pp.officialDailyRidership || 10000000) + ' / 日</span></div><div class="meta">按 2025 年末深圳常住人口 ' + ((pp.population || 18248500) / 10000).toFixed(2) + ' 万（实际管理人口超 ' + Math.round((pp.actualPopulation || 22000000) / 10000) + ' 万）与 2026 年深圳地铁官方日均客运量约 1000 万人次标定：全网满负荷约 980 万人次/日（含换乘，约为常住人口的 ' + Math.round(9.8e6 / (pp.population || 18248500) * 100) + '%），进站约 680 万人次/日。</div></div>';
+    h += '<div class="card"><div class="card-row"><div class="card-name">客流口径</div><span class="pill blue">' + fm(pp.officialDailyRidership || 10000000) + ' / 日</span></div><div class="meta">按 ' + esc(D.CITY.name || '本城') + '常住人口 ' + ((pp.population || 18248500) / 10000).toFixed(2) + ' 万（实际管理人口超 ' + Math.round((pp.actualPopulation || 22000000) / 10000) + ' 万）与官方日均客运量约 ' + fm(pp.officialDailyRidership || 10000000) + ' 人次标定：客流按真实人口与潮汐分布生成，换乘连续计费。</div></div>';
     const totalSt = D.STATIONS_LIST.length; const doneSt = sim._builtList.length;
     const ys = sim.yearStats || { days: 0, boarded: 0, revenue: 0 };
     const curYear = sim.dateParts(sim.day).y;
@@ -2660,7 +2770,7 @@
     h += '<div class="card"><div class="card-row"><div class="card-name">' + curYear + ' 年度进度</div><span class="pill ' + (doneSt >= totalSt ? 'on' : 'blue') + '">已通车 ' + doneSt + '/' + totalSt + ' 站</span></div>' +
       '<div class="bar ' + (doneSt >= totalSt ? 'green' : '') + '"><i style="width:' + Math.round(clamp(doneSt / Math.max(1, totalSt), 0, 1) * 100) + '%"></i></div>' +
       '<div class="meta" style="margin-top:6px">' + sim.dateString(sim.day) + ' · 第 ' + yDay + '/' + daysInYear + ' 天 · 年度客运量 ' + fm(ys.boarded) + ' 人次 · 年度票款 ¥' + fm(ys.revenue) + ' · 跨年后自动延续至下一年，模拟不中断</div></div>';
-    h += '<div class="card"><div class="card-row"><div class="card-name">票款构成</div><span class="pill blue">人均 ¥' + avgTicket.toFixed(2) + '</span></div><div class="meta">按深圳地铁现行里程分段计价（2 元起步可乘 4 公里；4–12 公里每 1 元乘 4 公里；12–24 公里每 1 元乘 6 公里；超过 24 公里每 1 元乘 8 公里），换乘连续计费、出站一次结算；不含商务车厢加价与乘车优惠。</div></div>';
+    h += '<div class="card"><div class="card-row"><div class="card-name">票款构成</div><span class="pill blue">人均 ¥' + avgTicket.toFixed(2) + '</span></div><div class="meta">按' + esc(D.CITY.name || '本城') + '现行里程分段计价（' + (D.CITY.fareNote || '2 元起步可乘 4 公里，里程越长分段跨度越大，线网最高 13 元') + '），换乘连续计费、出站一次结算；不含商务车厢加价与乘车优惠。</div></div>';
     h += '<div class="card"><div class="card-name">满意度明细</div>' +
       '<div class="kv-grid"><div class="kv"><span>运走率</span><b>' + pc(served) + ' · ' + fm(alighted) + '/' + fm(generated) + ' 人</b></div>' +
       '<div class="kv"><span>晚点率</span><b class="' + ((m.lateRate || 0) > 0.3 ? 'bad' : 'good') + '">' + pc(m.lateRate || 0) + '</b></div>' +
@@ -2720,10 +2830,11 @@
   function renderMusic() {
     const s = sim.settings; const cur = Math.max(0, Math.min(MUSIC_TRACKS.length - 1, s.musicTrack || 0)); const on = !s.muted;
     let h = '<div class="sheet-sub">5 首原生合成配乐 · 无需外部音频 · 首次点击后开始播放，可在下方随时切换</div>';
-    h += '<div class="card"><button class="set-row" data-act="toggle-music"><div class="set-main"><b>背景音乐 · ' + (on ? '已开启' : '已关闭') + '</b><small>' + (on ? '正在播放：' + esc(MUSIC_TRACKS[cur].name) + ' · ' + esc(MUSIC_TRACKS[cur].style) : '点击开启；直接选择下方任意曲目也会自动开启') + '</small></div><span class="switch ' + (on ? 'on' : '') + '"></span></button></div>';
+    const ct = trackOf(cur);
+    h += '<div class="card"><button class="set-row" data-act="toggle-music"><div class="set-main"><b>背景音乐 · ' + (on ? '已开启' : '已关闭') + '</b><small>' + (on ? '正在播放：' + esc(ct.name) + ' · ' + esc(ct.style) : '点击开启；直接选择下方任意曲目也会自动开启') + '</small></div><span class="switch ' + (on ? 'on' : '') + '"></span></button></div>';
     h += '<div class="sec">选择音乐 · ' + MUSIC_TRACKS.length + ' 首</div>';
-    MUSIC_TRACKS.forEach((m, i) => {
-      const active = i === cur;
+    MUSIC_TRACKS.forEach((_, i) => {
+      const m = trackOf(i); const active = i === cur;
       h += '<button class="music-card ' + (active ? 'on' : '') + '" data-act="pick-music" data-id="' + i + '">' +
         '<span class="mc-idx">' + (i + 1) + '</span>' +
         '<span class="mc-main"><b>' + esc(m.name) + (active && on ? ' <i class="pill blue">播放中</i>' : active ? ' <i class="pill">已选</i>' : '') + '</b><small>' + esc(m.style) + '</small><em>' + esc(m.desc) + '</em></span>' +
@@ -2745,7 +2856,9 @@
     h += '<div class="card"><div class="set-main" style="padding:9px 12px 4px"><b>地图底图</b><small>在右下角地图工具条顶部的「路网 / 卫星 / 标准」按钮切换（真实路网与卫星影像为在线瓦片，无网络自动回退标准图）</small></div></div>';
     h += '<div class="card"><button class="set-row" data-act="open-music"><div class="set-main"><b>背景音乐 · ' + musicStatusText() + '</b><small>5 首原生合成配乐可选 · 点击打开音乐面板</small></div><span class="arrow">›</span></button></div>';
     const wMode = s.weatherMode || 'random', wNow = sim.weatherInfo ? sim.weatherInfo() : null;
-    const wModeTxt = wMode === 'live' ? '同步深圳实况' : wMode === 'off' ? '已关闭' : '游戏内天气（推荐）';
+    const wModeTxt = wMode === 'live' ? '同步' + esc(D.CITY.name || '本城') + '实况' : wMode === 'off' ? '已关闭' : '游戏内天气（推荐）';
+    h += '<div class="sheet-sub">城市与解锁</div>';
+    h += '<div class="card"><button class="set-row" data-act="open-cities"><div class="set-main"><b>城市图鉴 · 已解锁 ' + globalProgress.unlocked.length + ' / ' + MC.CITIES.length + '</b><small>通关解锁新城市 · 已解锁城市自由切换 · 独立存档</small></div><span class="arrow">›</span></button></div>';
     h += '<div class="sheet-sub">天气系统</div>';
     h += '<div class="card"><button class="set-row" data-act="weather-mode"><div class="set-main"><b>天气模式 · ' + wModeTxt + '</b><small>' + (wNow ? '当前：' + esc(wNow.name) + ' ' + wNow.temp + '°C · ' + wNow.wind + '级 · 点击切换' : '点击切换模式') + '</small></div><span class="arrow">›</span></button></div>';
     h += '<div class="card"><button class="set-row" data-act="toggle-weather-fx"><div class="set-main"><b>天气画面效果 · ' + (s.weatherFx !== false ? '已开启' : '已关闭') + '</b><small>雨线、闪电、大风流线、雾层与高温叠色 · 独立粒子层，不影响线路可读性</small></div><span class="switch ' + (s.weatherFx !== false ? 'on' : '') + '"></span></button></div>';
@@ -2753,7 +2866,7 @@
     h += '<div class="sheet-sub">数据与存档</div>';
     h += '<div class="card"><button class="set-row" data-act="open-save"><div class="set-main"><b>存档与备份</b><small>恢复 · 导出 · 导入</small></div><span class="arrow">›</span></button></div>';
     h += '<div class="card"><button class="set-row" data-act="restart"><div class="set-main"><b>重新开始</b><small>清空并重新开始</small></div><span class="arrow">›</span></button></div>';
-    h += '<div class="sheet-sub">关于</div><div class="card"><div class="about-card"><div class="about-logo">' + cityLogoMark() + '</div><div><b>口袋地铁 · ' + esc(D.CITY.name || '深圳') + '</b><small>灵感来源：《口袋高铁》（人工智能Ding）· ' + esc(D.CITY.name || '深圳') + '地铁真实线网 17 条线 432 站 · 2026-01-01 起模拟自然年，跨年自动延续至 2027 及以后<br>线路线形 © OpenStreetMap contributors (ODbL) · 底图瓦片 © 高德地图<br>深圳地铁真实里程分段票价（普通车厢）· 客流按 2025 年末常住人口 1824.85 万、2026 年官方日均客运量约 1000 万人次标定<br>非官方同人作品 · 城市标识仅用于线路识别<br>构建 ' + sim.build + ' · 存档 v1</small></div></div></div>';
+    h += '<div class="sheet-sub">关于</div><div class="card"><div class="about-card"><div class="about-logo">' + cityLogoMark() + '</div><div><b>口袋地铁 · ' + esc(D.CITY.name || '深圳') + '</b><small>灵感来源：《口袋高铁》（人工智能Ding）· ' + esc(D.CITY.name || '深圳') + '地铁真实线网 ' + D.LINES.length + ' 条线 ' + D.STATIONS_LIST.length + ' 站 · 2026-01-01 起模拟自然年，跨年自动延续至 2027 及以后<br>线路线形 © OpenStreetMap contributors (ODbL) · 底图瓦片 © 高德地图<br>' + esc(D.CITY.name || '深圳') + '真实里程分段票价（普通车厢）· 客流按常住人口 ' + ((P.population || 18248500) / 10000).toFixed(2) + ' 万、官方日均客运量约 ' + fm(P.officialDailyRidership || 10000000) + ' 万人次标定<br>非官方同人作品 · 城市标识仅用于线路识别<br>构建 ' + sim.build + ' · 存档 v1</small></div></div></div>';
     h += '<button class="btn block ghost" data-act="close-sheet" style="margin-top:6px">返回</button>';
     return h;
   }
@@ -2772,7 +2885,7 @@
       '</div></div></div>';
     return h;
   }
-  function cloudCodeDisplay() { return cloudState.code || normalizeCloudCode(LS.get(CLOUD_CODE_KEY)) || ''; }
+  function cloudCodeDisplay() { return cloudState.code || normalizeCloudCode(LS.get(cloudCodeKey())) || ''; }
   function renderCloudSave() {
     let h = '';
     if (!cloudAvailable()) {
@@ -3017,12 +3130,14 @@
         const order = ['random', 'live', 'off'], cur = order.indexOf(sim.settings.weatherMode || 'random');
         const next = order[(cur + 1) % order.length];
         sim.settings.weatherMode = next; sim.save(); renderSheet(); syncWeatherChip();
-        toast(next === 'live' ? '已切换同步深圳实况天气' : next === 'off' ? '已关闭天气系统' : '已切换游戏内天气', 1800);
+        toast(next === 'live' ? '已切换同步' + esc(D.CITY.name || '本城') + '实况天气' : next === 'off' ? '已关闭天气系统' : '已切换游戏内天气', 1800);
         if (next === 'live') syncLiveWeather(true);
         break;
       }
       case 'toggle-weather-fx': sim.settings.weatherFx = sim.settings.weatherFx === false; sim.save(); renderSheet(); toast(sim.settings.weatherFx !== false ? '天气画面效果已开启' : '天气画面效果已关闭'); break;
       case 'toggle-weather-sfx': sim.settings.weatherSfx = sim.settings.weatherSfx === false; sim.save(); renderSheet(); if (sim.settings.weatherSfx === false) WeatherAudio.stop(); toast(sim.settings.weatherSfx !== false ? '天气环境音已开启' : '天气环境音已关闭'); break;
+      case 'open-cities': openSheet('cities'); break;
+      case 'switch-city': switchCity(id); break;
       case 'open-weather': showWeather(); break;
       case 'open-achv': openSheet('achv'); break;
       case 'open-mail': openSheet('mail'); break;
@@ -3056,7 +3171,7 @@
         sim.settings.musicTrack = Math.max(0, Math.min(MUSIC_TRACKS.length - 1, Number(id) || 0));
         sim.settings.muted = false; sim.save();
         AudioBox.unlock(); syncAudio(); renderSheet(); updateHud(true);
-        toast('正在播放：' + MUSIC_TRACKS[sim.settings.musicTrack].name, 1400);
+        toast('正在播放：' + trackOf(sim.settings.musicTrack).name, 1400);
         break;
       }
       case 'toggle-music': {
@@ -3073,18 +3188,18 @@
         const prev = sim.serialize();
         LS.set('pmetro.slot3', prev); LS.del(BACKUP);
         SNAPS.forEach(k => LS.del(k));
-        IDB_KEYS.forEach(k => SaveDB.del(k));
+        idbAllKeys().forEach(k => SaveDB.del(k));
         sim.reset(); sim.save(); closeSheet(); ui.stationQuery = ''; updateHud(); fitView(false, true);
         // 云端同步码同步更换：新局上传到新同步码；旧同步码的云端存档作为备份保留、不再被本次游戏覆盖
         if (cloudState.ready && cloudAvailable()) {
           if (cloudTimer) { clearTimeout(cloudTimer); cloudTimer = null; }
-          cloudState.code = newCloudCode(); LS.set(CLOUD_CODE_KEY, cloudState.code); cloudSetUrlCode(cloudState.code);
+          cloudState.code = newCloudCode(); LS.set(cloudCodeKey(), cloudState.code); cloudSetUrlCode(cloudState.code);
           cloudState.cloudMeta = null; cloudState.lastPushRank = null; cloudState.uploadedOnce = false; cloudDirty = true; cloudPending = sim.serialize();
           cloudFlush(true);
           toast('已重新开始 · 新同步码 ' + cloudState.code + '（旧码云端存档仍保留，可随时恢复）', 3200);
         } else toast('已重新开始');
         // 删除完成后再写一次空档镜像，避免异步删除与镜像写入乱序复活旧进度
-        Promise.all(IDB_KEYS.map(k => SaveDB.del(k))).then(function () {
+        Promise.all(idbAllKeys().map(k => SaveDB.del(k))).then(function () {
           _idbPending = sim.serialize(); _snapPending = _idbPending; flushMirror();
         });
         break;
@@ -3235,7 +3350,7 @@
   function showWeather() {
     const w = sim.weatherInfo && sim.weatherInfo(); if (!w) return;
     const mode = sim.settings.weatherMode || 'random';
-    const modeTxt = mode === 'live' ? '同步深圳实况' : mode === 'off' ? '已关闭' : '游戏内天气';
+    const modeTxt = mode === 'live' ? '同步' + esc(D.CITY.name || '本城') + '实况' : mode === 'off' ? '已关闭' : '游戏内天气';
     const eff = [];
     if (w.demandMul !== 1) eff.push('进站客流 ×' + w.demandMul.toFixed(2) + (w.code === 'rain' || w.code === 'storm' ? '（枢纽站上浮更多、居住区略降）' : ''));
     if (w.speedMul > 1) eff.push('露天/高架区段运行时间 ×' + w.speedMul.toFixed(2));
@@ -3244,7 +3359,7 @@
     let h = '<div class="sheet-sub">城市天气 · ' + modeTxt + '</div>';
     h += '<div class="card wx-detail"><div class="wx-big"><span>' + w.icon + '</span><div><b>' + esc(w.name) + '</b><small>' + w.temp + '°C · 风力 ' + w.wind + ' 级' + (w.alert ? ' · ' + (w.alert === 'red' ? '红色' : w.alert === 'orange' ? '橙色' : '黄色') + '预警' : '') + '</small></div></div>';
     h += '<p class="wx-desc">' + esc(w.desc) + '</p>';
-    if (w.source === 'live') h += '<div class="meta">数据来源：深圳实时天气（每日同步一次，网络异常时自动回退游戏内天气）</div>';
+    if (w.source === 'live') h += '<div class="meta">数据来源：' + esc(D.CITY.name || '本城') + '实时天气（每日同步一次，网络异常时自动回退游戏内天气）</div>';
     else if (mode === 'live') h += '<div class="meta">实时天气暂未同步，当前为游戏内天气</div>';
     h += '<div class="wx-sec"><b>运营影响</b><ul>' + eff.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul></div>';
     h += '<div class="wx-sec"><b>调度建议</b><p>' + esc(w.advice) + '</p></div>';
@@ -3273,7 +3388,8 @@
     const w = sim.weather;
     if (!force && w && w.source === 'live' && w.liveDay === sim.day) return;
     _liveBusy = true;
-    const url = 'https://api.open-meteo.com/v1/forecast?latitude=22.5431&longitude=114.0579&current=temperature_2m,weather_code,wind_speed_10m&timezone=Asia%2FShanghai';
+    const cl = D.CITY || {};
+    const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + (cl.weatherLat || 22.5431) + '&longitude=' + (cl.weatherLon || 114.0579) + '&current=temperature_2m,weather_code,wind_speed_10m&timezone=Asia%2FShanghai';
     const timer = setTimeout(() => { _liveBusy = false; }, 7000);
     fetch(url).then(r => r.ok ? r.json() : Promise.reject(new Error('http'))).then(j => {
       clearTimeout(timer); _liveBusy = false;
@@ -3370,7 +3486,7 @@
     $('muteBtn').textContent = sim.settings.muted ? '♪' : '♫';
     $('muteBtn').classList.toggle('active', !sim.settings.muted);
     const curTask = sim.tasks.current ? sim.task(sim.tasks.current) : null;
-    const focus = ui.selStation && sim.stations[ui.selStation] && sim.stations[ui.selStation].built ? ui.selStation : '深圳';
+    const focus = ui.selStation && sim.stations[ui.selStation] && sim.stations[ui.selStation].built ? ui.selStation : (D.CITY.startStation || D.LINES[0].stations[0]);
     $('tickerMain').textContent = focus + ' · ' + sim.dateString(m.day) + ' · 今日 ' + (sim.today.boarded / 10000).toFixed(1) + ' 万人 · 票款 ' + money(m.revenue);
     const totalSt = D.STATIONS_LIST.length;
     $('tickerTask').textContent = curTask ? (curTask.id + ' ' + curTask.name + ' · ' + curTask.desc) : (sim._builtList.length >= totalSt ? sim.dateParts(sim.day).y + ' 全网 ' + totalSt + ' 站已全部建成通车 · 自由运营并逐年延续' : '年度目标 · 已通车 ' + sim._builtList.length + '/' + totalSt + ' 站 · 建成全部 ' + D.LINES.length + ' 条线');
@@ -3446,6 +3562,7 @@
       syncLiveWeather(false);
     }
     consumeSocialNotices(now);
+    checkCityUnlock();
     refreshSheetLive(now);
     updateHud();
     syncWeatherChip();
@@ -3466,6 +3583,7 @@
     if (ui.sheet === tab) { closeSheet(); return; }
     openSheet(tab);
   });
+  { const br = document.querySelector('.brand'); if (br) { br.style.cursor = 'pointer'; br.addEventListener('click', () => { if (ui.sheet === 'cities') closeSheet(); else openSheet('cities'); }); } }
   $('settingsBtn').addEventListener('click', () => { if (ui.sheet === 'settings') closeSheet(); else openSheet('settings'); });
   $('speedBtn').addEventListener('click', () => { const arr = [1, 2, 4, 8, 16, 32, 64, 128]; sim.speed = arr[(arr.indexOf(sim.speed) + 1) % arr.length]; const mins = Math.max(1, Math.round(365 * (86400 / D.PARAMS.timeScale) / 60 / sim.speed)); toast('速度 ' + sim.speed + 'x（' + sim.dateParts(sim.day).y + ' 全年约 ' + mins + ' 分钟）', 1200); updateHud(true); });
   $('muteBtn').addEventListener('click', () => { AudioBox.unlock(); if (ui.sheet === 'music') closeSheet(); else openSheet('music'); });
@@ -3488,7 +3606,7 @@
     if (t && t.closest && (t.closest('#mapTools') || t.closest('#mapBaseMenu'))) return;
     $('mapBaseMenu').hidden = true; $('mapBaseBtn').classList.remove('open');
   });
-  $('hint').addEventListener('click', () => openDispatch('罗湖'));
+  $('hint').addEventListener('click', () => openDispatch(D.CITY.startStation || D.LINES[0].stations[0]));
   { const evb = $('eventBar'); if (evb) evb.addEventListener('click', e => { if (e.target.closest('[data-act="open-events"]')) openSheet('events'); }); }
   { const nb = $('newsBtn'); if (nb) nb.addEventListener('click', () => { if (ui.sheet === 'mail') closeSheet(); else openSheet('mail'); }); }
   { const hb = $('heatBtn'); if (hb) hb.addEventListener('click', () => { sim.settings.heatMap = sim.settings.heatMap === false; sim.save(); updateHud(true); toast(sim.settings.heatMap !== false ? '已开启拥堵热力显示' : '已关闭拥堵热力显示', 1400); }); }
@@ -3497,6 +3615,7 @@
   $('modalCard').addEventListener('click', e => {
     const el = e.target.closest('[data-act="close-report"]'); if (el) { $('modal').hidden = true; }
     const ws = e.target.closest('[data-act="weather-to-settings"]'); if (ws) { $('modal').hidden = true; openSheet('settings'); }
+    const uc = e.target.closest('[data-act="unlock-city"]'); if (uc && !uc.disabled) { const cid = uc.dataset.id; const c = MC.get(cid); if (c && c.ready && globalProgress.unlocked.indexOf(cid) < 0) { globalProgress.unlocked.push(cid); MC.saveGlobal(globalProgress); $('modal').hidden = true; switchCity(cid); } }
   });
   $('modal').addEventListener('click', e => { if (e.target === $('modal')) $('modal').hidden = true; });
   $('boardCard').addEventListener('click', e => { if (e.target.closest('[data-act="close-board"]')) $('boardModal').hidden = true; });
@@ -3564,5 +3683,5 @@
   // 启动即核对 IndexedDB 镜像，必要时无缝恢复
   try { recoverFromIDB(); } catch (e) {}
   // 首次进入：若完全没有运行中的交路，提示玩家点罗湖
-  if (!sim.routes.length) { ui.selStation = '罗湖'; }
+  if (!sim.routes.length) { ui.selStation = D.CITY.startStation || D.LINES[0].stations[0]; }
 })();
