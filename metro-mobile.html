@@ -588,7 +588,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-29g';
+      this.build = '2026-12-29h';
       this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
@@ -2285,11 +2285,14 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       }).catch(function () { return false; });
     }
     function get(key) {
+      return getStrict(key).catch(function () { return null; });
+    }
+    function getStrict(key) {
       return open().then(function (db) {
         return new Promise(function (res, rej) {
-          try { const tx = db.transaction(STORE, 'readonly'); const rq = tx.objectStore(STORE).get(key); rq.onsuccess = function () { res(rq.result); }; rq.onerror = function () { rej(rq.error); }; } catch (e) { rej(e); }
+          try { const tx = db.transaction(STORE, 'readonly'); const rq = tx.objectStore(STORE).get(key); rq.onsuccess = function () { res(rq.result == null ? null : rq.result); }; rq.onerror = function () { rej(rq.error || new Error('idb-get')); }; } catch (e) { rej(e); }
         });
-      }).catch(function () { return null; });
+      });
     }
     function del(key) {
       return open().then(function (db) {
@@ -2298,20 +2301,23 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
         });
       }).catch(function () { return false; });
     }
-    return { open: open, put: put, get: get, del: del };
+    return { open: open, put: put, get: get, getStrict: getStrict, del: del };
   })();
-  let _booting = true, _idbTimer = null, _idbPending = null, _snapPending = null, _warnedStorage = false;
-  function saveBestSnapshot(json) {
-    if (MetroSim.saveRank(json)[0] < 0) return;
-    SaveDB.get('snapshot_best').then(function (old) {
-      if (old && MetroSim.rankCmp(MetroSim.saveRank(old), MetroSim.saveRank(json)) >= 0) return;
-      return SaveDB.put('snapshot_best', json);
-    });
+  let _booting = true, _recoveryDone = false, _recoveryRunning = false, _idbTimer = null, _idbPending = null, _snapPending = null, _warnedStorage = false;
+  // IndexedDB 镜像写入同样做进度单调保护：只在没有旧镜像或新进度不低于旧镜像时才覆盖，
+  // 防止冷启动/空档/半截档把更完整的旧镜像盖掉；读取旧镜像失败时宁可不写，避免误覆盖未知进度的旧档。
+  function putIfBetter(key, json) {
+    const nr = MetroSim.saveRank(json); if (nr[0] < 0) return Promise.resolve(false);
+    return SaveDB.getStrict(key).then(function (old) {
+      if (typeof old === 'string' && MetroSim.rankCmp(MetroSim.saveRank(old), nr) >= 0) return false;
+      return SaveDB.put(key, json).then(function (ok) { return !!ok; });
+    }).catch(function () { return false; });
   }
+  function saveBestSnapshot(json) { putIfBetter('snapshot_best', json); }
   function flushMirror() {
     _idbTimer = null;
     const j = _idbPending; _idbPending = null;
-    if (j) SaveDB.put('autosave', j);
+    if (j) putIfBetter('autosave', j);
     const s = _snapPending; _snapPending = null;
     if (s) saveBestSnapshot(s);
   }
@@ -2358,28 +2364,38 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     }
     return false;
   }
-  // 启动核对：主档有效时立即放行常规自动保存，再异步比对 IndexedDB；主档缺失/损坏时先等待镜像恢复，
-  // 避免新空档在恢复前把旧镜像覆盖掉（rank 单调保护额外兜底）。
+  // 启动核对：主档有效时立即放行常规自动保存，再异步比对 IndexedDB；主档缺失/损坏时先等待镜像恢复。
+  // 关键：读取 IndexedDB 失败/超时时不初始化空档覆盖，并继续在后台重试；确认本地与镜像都没有存档后才写入新档。
   function recoverFromIDB() {
+    if (_recoveryDone || _recoveryRunning) return;
+    _recoveryRunning = true;
     if ('indexedDB' in window) SaveDB.open().catch(function () {}); // 预热本地数据库连接，缩短冷启动恢复耗时
     const local = localCandidates();
     const fastBoot = sim._loadInfo === 'main' && local.length > 0;
-    if (fastBoot) _booting = false;
-    const finish = function () {
-      _booting = false;
+    if (fastBoot) { _booting = false; _recoveryDone = true; _recoveryRunning = false; }
+    if (!('indexedDB' in window)) {
+      _booting = false; _recoveryDone = true; _recoveryRunning = false;
       if (!localCandidates().length) sim.save();
-      flushMirror();
-    };
-    const timer = setTimeout(finish, 2500);
+      return;
+    }
+    // 最多阻塞写盘 2.5 秒；即使超时放行，后续镜像读到更高进度时仍会用 applyBestCandidate 接回（rank 单调 + putIfBetter 兜底）
+    const release = setTimeout(function () { _booting = false; }, 2500);
     let tries = 0;
     const attempt = function () {
-      readIDB(IDB_BOOT_KEYS).then(function (idb) {
-        clearTimeout(timer);
+      Promise.all(IDB_BOOT_KEYS.map(k => SaveDB.getStrict(k).then(raw => ({
+        tag: k === 'autosave' ? '本地数据库镜像' : ('本地数据库·' + k),
+        raw: raw == null ? null : raw, rank: typeof raw === 'string' ? MetroSim.saveRank(raw) : [-1, -1, -1],
+      })))).then(function (idb) {
+        clearTimeout(release);
+        const idbHave = idb.some(x => typeof x.raw === 'string');
         try { applyBestCandidate(local.concat(idb.filter(x => typeof x.raw === 'string')), false); } catch (e) {}
-        finish();
+        if (!localCandidates().length && !idbHave) { try { sim.save(); } catch (e) {} }
+        _booting = false; _recoveryDone = true; _recoveryRunning = false;
+        try { flushMirror(); } catch (e) {}
       }).catch(function () {
-        if (++tries < 3) setTimeout(attempt, 600);
-        else { clearTimeout(timer); finish(); }
+        tries++;
+        if (tries < 6) { setTimeout(attempt, 900); return; } // 冷启动慢/被阻塞：继续等待并重试，期间不写空档
+        clearTimeout(release); _booting = false; _recoveryRunning = false; // 保留待恢复标记：页面回到前台/重新可见时再尝试；putIfBetter 保证不覆盖更高进度镜像
       });
     };
     attempt();
@@ -4662,18 +4678,22 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   document.addEventListener('touchstart', unlockAudio, { capture: true, passive: true });
   window.addEventListener('resize', () => { resize(); });
   // 无感知自动存档：页面隐藏/切后台/关闭/刷新/失焦时立即保存，运行中每 3 秒自动保存一次
-  function saveNow(flush) { try { sim.save(); } catch (e) {} if (flush) flushMirror(); }
+  function saveNow(flush) { if (_booting) return; try { sim.save(); } catch (e) {} if (flush) flushMirror(); }
   window.addEventListener('pagehide', () => saveNow(true));
   window.addEventListener('beforeunload', () => saveNow(true));
   window.addEventListener('blur', () => saveNow(true));
   try { if ('onfreeze' in document) document.addEventListener('freeze', () => saveNow(true)); } catch (e) {}
+  window.addEventListener('pageshow', function () { if (!_recoveryDone) { try { recoverFromIDB(); } catch (e) {} } });
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) {
       saveNow(true);
       try { if (AudioBox.ctx && AudioBox.ctx.state === 'running') AudioBox.ctx.suspend(); } catch (e) {}
-    } else if (AudioBox.unlocked && !sim.settings.muted) {
-      try { if (AudioBox.ctx && AudioBox.ctx.state === 'suspended') AudioBox.ctx.resume(); } catch (e) {}
-      syncAudio();
+    } else {
+      if (!_recoveryDone) { try { recoverFromIDB(); } catch (e) {} }
+      if (AudioBox.unlocked && !sim.settings.muted) {
+        try { if (AudioBox.ctx && AudioBox.ctx.state === 'suspended') AudioBox.ctx.resume(); } catch (e) {}
+        syncAudio();
+      }
     }
   });
   setInterval(function () { if (!uiPauses()) saveNow(); }, 3000);
