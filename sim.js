@@ -76,7 +76,7 @@
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-29e';
+      this.build = '2026-12-29f';
       this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
@@ -629,6 +629,35 @@
       }
       return this.waitNextService(route.lineId, 1);
     }
+    // 区间快车时段归类（容错旧档/近似时段）：am 早高峰 07:00–09:30 / pm 晚高峰 17:00–19:30 / all 全天 06:00–23:00
+    shortTurnPeriod(route) {
+      const w = route && route.runWindow;
+      if (!Array.isArray(w) || w.length < 2) return 'am';
+      if (w[0] === SHORT_WINDOWS.pm[0]) return 'pm';
+      if (w[0] === SHORT_WINDOWS.all[0]) return 'all';
+      if (w[0] === SHORT_WINDOWS.am[0]) return 'am';
+      const s = Number(w[0]) || 0; let best = 'am', bd = 1e9;
+      for (const k of ['am', 'pm', 'all']) { const dd = Math.abs(s - SHORT_WINDOWS[k][0]); if (dd < bd) { bd = dd; best = k; } }
+      return best;
+    }
+    // 区间快车展示信息：时段名称、时间窗、当前状态（运行中 / 待命 HH:MM 开行 / 今日已收班）
+    shortTurnInfo(route) {
+      if (!route) return null;
+      const period = this.shortTurnPeriod(route);
+      const W = SHORT_WINDOWS[period] || SHORT_WINDOWS.am;
+      const w = Array.isArray(route.runWindow) && route.runWindow.length >= 2 ? [Number(route.runWindow[0]) || W[0], Number(route.runWindow[1]) || W[1]] : [W[0], W[1]];
+      const shortLabel = period === 'pm' ? '晚高峰' : period === 'all' ? '全天' : '早高峰';
+      const active = this.routeActive(route);
+      const now = this.serviceSec() % 86400;
+      let statusKey = 'done', status = '今日已收班';
+      if (active) { statusKey = 'active'; status = '运行中'; }
+      else if (now < w[0]) { statusKey = 'wait'; status = '待命 ' + this.hhmm(w[0]) + ' 开行'; }
+      return {
+        period, window: [w[0], w[1]], windowLabel: W[2], rangeLabel: this.hhmm(w[0]) + '–' + this.hhmm(w[1]),
+        shortLabel, label: shortLabel + '快车', active, statusKey, status,
+        pillClass: statusKey === 'active' ? 'on' : statusKey === 'wait' ? 'blue' : 'off',
+      };
+    }
     // 按潮汐客流推荐区间快车：高峰出发与到达热度最高的站 + 覆盖走廊
     shortTurnRecommend(lineId, period) {
       const L = LINE[lineId]; if (!L) return null;
@@ -917,12 +946,13 @@
       r.headway = clamp(sec, P.minHeadwaySec, P.maxHeadwaySec); r.lastDepart = { '1': -1e9, '-1': -1e9 };
       return true;
     }
-    setRouteService(routeId, service) {
+    setRouteService(routeId, service, period) {
       const r = this.routeById[routeId]; if (!r) return false;
       r.service = ['local', 'express', 'shortturn'].indexOf(service) >= 0 ? service : 'local';
       if (r.service === 'shortturn') {
-        if (!r.runWindow) r.runWindow = SHORT_WINDOWS.am.slice(0, 2);
-        if (!r.customStops) { const rec = this.shortTurnRecommend(r.lineId, 'am'); r.customStops = rec ? rec.stops : null; }
+        const per = (period && SHORT_WINDOWS[period]) ? period : this.shortTurnPeriod(r);
+        if (!r.runWindow || period) { const W = SHORT_WINDOWS[per] || SHORT_WINDOWS.am; r.runWindow = [W[0], W[1]]; }
+        if (!r.customStops) { const rec = this.shortTurnRecommend(r.lineId, per); r.customStops = rec ? rec.stops : null; }
       }
       this._buildStops(r);
       r.trains.forEach((tid, k) => { const t = this.trainById[tid]; if (t) { t.cur = k % 2 === 0 ? r.fromIdx : r.toIdx; t.dir = k % 2 === 0 ? 1 : -1; t.state = 'TURN'; t.timer = 5; t.onboard = {}; t.load = 0; t.progress = 0; } });

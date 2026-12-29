@@ -246,6 +246,12 @@ h1, h2, h3, h4, p { margin: 0; }
 .pill.blue { background: #e8f0ff; color: var(--primary); }
 .pill.red { background: #ffecec; color: #c93b3b; }
 .pill.orange { background: #fff3e0; color: #c97600; }
+.st-line-card { background: linear-gradient(180deg, #f6faff, #fff); border-color: #cfe0ff; }
+.st-row { display: flex; align-items: center; gap: 8px; padding: 8px 0 2px; margin-top: 7px; border-top: 1px dashed #dbe7f6; }
+.st-row-main { flex: 1; min-width: 0; }
+.st-row-tags { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.st-row .meta { margin-top: 4px; }
+.st-row .btn.small { flex: 0 0 auto; }
 .line-tag { font-size: 10.5px; font-weight: 800; color: #fff; border-radius: 6px; padding: 2px 7px; white-space: nowrap; }
 .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
 .bar { height: 6px; border-radius: 999px; background: #e9eff6; overflow: hidden; margin-top: 5px; }
