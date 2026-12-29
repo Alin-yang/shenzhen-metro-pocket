@@ -91,8 +91,8 @@
   }
   sim.onSave = function (json) {
     _idbPending = json;
-    if (_booting || _idbTimer) return;
-    _idbTimer = setTimeout(flushMirror, 250);
+    if (!_booting && !_idbTimer) _idbTimer = setTimeout(flushMirror, 250);
+    cloudSchedule(json);
   };
   sim.onSaveSnapshot = function (json) {
     _snapPending = json;
@@ -140,10 +140,11 @@
     if ('indexedDB' in window) SaveDB.open().catch(function () {}); // 预热本地数据库连接，缩短冷启动恢复耗时
     const local = localCandidates();
     const fastBoot = sim._loadInfo === 'main' && local.length > 0;
-    if (fastBoot) { _booting = false; _recoveryDone = true; _recoveryRunning = false; }
+    if (fastBoot) { _booting = false; _recoveryDone = true; _recoveryRunning = false; try { cloudStart(); } catch (e) {} }
     if (!('indexedDB' in window)) {
       _booting = false; _recoveryDone = true; _recoveryRunning = false;
       if (!localCandidates().length) sim.save();
+      try { cloudStart(); } catch (e) {}
       return;
     }
     // 最多阻塞写盘 2.5 秒；即使超时放行，后续镜像读到更高进度时仍会用 applyBestCandidate 接回（rank 单调 + putIfBetter 兜底）
@@ -160,10 +161,12 @@
         if (!localCandidates().length && !idbHave) { try { sim.save(); } catch (e) {} }
         _booting = false; _recoveryDone = true; _recoveryRunning = false;
         try { flushMirror(); } catch (e) {}
+        try { cloudStart(); } catch (e) {}
       }).catch(function () {
         tries++;
         if (tries < 6) { setTimeout(attempt, 900); return; } // 冷启动慢/被阻塞：继续等待并重试，期间不写空档
         clearTimeout(release); _booting = false; _recoveryRunning = false; // 保留待恢复标记：页面回到前台/重新可见时再尝试；putIfBetter 保证不覆盖更高进度镜像
+        try { cloudStart(); } catch (e) {}
       });
     };
     attempt();
@@ -176,6 +179,241 @@
       renderSheet();
     });
   }
+
+  /* ---- 云端存档：随机「同步码」（能力码）+ 同源云数据库 RPC ----
+   * iOS Safari 会在长期未访问/清理缓存/无痕模式下清除本地存储，云端存档码可跨浏览器、跨设备找回进度：
+   * 本地仍为主档（无感知自动保存），每次存档另外在 30 秒内（重要进度 2.5 秒内、切后台时立即）上传云端；
+   * 启动时若云端进度更完整则自动接上；也可在「存档与备份」输入同步码或打开恢复链接（?save=CODE）恢复。 */
+  const CLOUD_CFG = {
+    endpoint: 'https://beijing-metro-sim-05690.app.workbuddy.host',
+    oauthRelayBaseUrl: 'https://www.workbuddy.cn/v2/as/genie-baas/oauth',
+    publishableKey: 'wbpk_93myRV6Cu7OFUbwZfMpISL_XznjfpOB7VNHytW9s3RJvypMoI8V0swI',
+  };
+  const CLOUD_CODE_KEY = 'pmetro.cloud.code';
+  const CLOUD_CODE_RE = /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/;
+  const CLOUD_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const cloudState = { client: null, code: '', ready: false, busy: false, started: false, lastSync: 0, lastError: '', cloudMeta: null, lastPushRank: null, uploadedOnce: false, fromUrl: false };
+  let cloudTimer = null, cloudDue = 0, cloudPending = null, cloudDirty = false;
+
+  function cloudAvailable() {
+    return typeof WorkBuddyCloud !== 'undefined' && location.protocol === 'https:' && location.origin === CLOUD_CFG.endpoint;
+  }
+  function cloudClient() {
+    if (cloudState.client) return cloudState.client;
+    if (!cloudAvailable()) return null;
+    try {
+      cloudState.client = WorkBuddyCloud.createWorkBuddyCloud({
+        endpoint: CLOUD_CFG.endpoint, oauthRelayBaseUrl: CLOUD_CFG.oauthRelayBaseUrl, publishableKey: CLOUD_CFG.publishableKey,
+      });
+    } catch (e) { cloudState.client = null; cloudState.lastError = String((e && e.message) || e); }
+    return cloudState.client;
+  }
+  function normalizeCloudCode(raw) {
+    const s = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (s.length !== 12) return '';
+    const c = s.slice(0, 4) + '-' + s.slice(4, 8) + '-' + s.slice(8, 12);
+    return CLOUD_CODE_RE.test(c) ? c : '';
+  }
+  function newCloudCode() {
+    const buf = new Uint8Array(12); let out = '';
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(buf);
+    else for (let i = 0; i < 12; i++) buf[i] = Math.floor(Math.random() * 256);
+    for (let i = 0; i < 12; i++) out += CLOUD_CODE_ALPHABET[buf[i] % CLOUD_CODE_ALPHABET.length];
+    return out.slice(0, 4) + '-' + out.slice(4, 8) + '-' + out.slice(8, 12);
+  }
+  function cloudUrlCode() {
+    try { return normalizeCloudCode(new URLSearchParams(location.search).get('save')); } catch (e) { return ''; }
+  }
+  function cloudSetUrlCode(code) {
+    try { const u = new URL(location.href); if (u.searchParams.get('save') === code) return; u.searchParams.set('save', code); history.replaceState(null, '', u.pathname + '?' + u.searchParams.toString() + u.hash); } catch (e) {}
+  }
+  function cloudRestoreLink() {
+    try { const u = new URL(location.href); if (cloudState.code) u.searchParams.set('save', cloudState.code); return u.toString(); } catch (e) { return location.href; }
+  }
+  function cloudValidSave(raw) {
+    try { const probe = new MetroSim({ loadSave: false, skipInitialSave: true }); probe.loadState(raw); return true; } catch (e) { return false; }
+  }
+  // 存档 JSON 约 90–160KB，上传前用浏览器内置 gzip 压缩再 base64（通常缩到约 1/8）；旧版 Safari 无 CompressionStream 时自动回落明文
+  function bytesToB64(u8) { let s = ''; const CH = 0x8000; for (let i = 0; i < u8.length; i += CH) s += String.fromCharCode.apply(null, u8.subarray(i, Math.min(u8.length, i + CH))); return btoa(s); }
+  function b64ToBytes(b64) { const bin = atob(b64); const out = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i); return out; }
+  async function cloudEncode(json) {
+    try {
+      if (typeof CompressionStream !== 'undefined') {
+        const stream = new Blob([json]).stream().pipeThrough(new CompressionStream('gzip'));
+        const b64 = bytesToB64(new Uint8Array(await new Response(stream).arrayBuffer()));
+        if (b64.length + 4 < json.length) return 'gz1:' + b64;
+      }
+    } catch (e) {}
+    return json;
+  }
+  async function cloudDecode(payload) {
+    if (typeof payload === 'string' && payload.indexOf('gz1:') === 0) {
+      if (typeof DecompressionStream === 'undefined') throw new Error('当前浏览器不支持解压云端存档');
+      const stream = new Blob([b64ToBytes(payload.slice(4))]).stream().pipeThrough(new DecompressionStream('gzip'));
+      return await new Response(stream).text();
+    }
+    return payload;
+  }
+  async function cloudFetch(code) {
+    const c = cloudClient(); if (!c) return { ok: false, error: '云端同步不可用' };
+    try {
+      const { data, error } = await c.database.rpc('metro_save_get', { p_code: code });
+      if (error) return { ok: false, error: String(error.message || error.code || error) };
+      const row = Array.isArray(data) ? data[0] : data;
+      if (!row || typeof row.payload !== 'string') return { ok: true, row: null };
+      const payload = await cloudDecode(row.payload);
+      return { ok: true, row: { payload: payload, built: Number(row.built) || 0, day: Number(row.day) || 1, savedAt: Number(row.saved_at) || 0, updatedAt: row.updated_at || '' } };
+    } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+  }
+  async function cloudUpload(code, json) {
+    const c = cloudClient(); if (!c) return { ok: false, error: '云端同步不可用' };
+    const r = MetroSim.saveRank(json);
+    try {
+      const payload = await cloudEncode(json);
+      const { data, error } = await c.database.rpc('metro_save_put', { p_code: code, p_payload: payload, p_built: r[0], p_day: r[1], p_saved_at: r[2] });
+      if (error) return { ok: false, error: String(error.message || error.code || error) };
+      const out = Array.isArray(data) ? data[0] : data;
+      return { ok: true, res: out || null };
+    } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+  }
+  async function cloudAdopt(row, quiet) {
+    if (!row || typeof row.payload !== 'string' || !cloudValidSave(row.payload)) return false;
+    const cur = MetroSim.saveRank(sim.serialize());
+    const cr = MetroSim.saveRank(row.payload);
+    if (cr[0] < 0 || MetroSim.rankCmp(cr, cur) <= 0) return false;
+    try {
+      const backup = sim.serialize();
+      sim.loadState(row.payload); sim.save();
+      cloudState.lastPushRank = cr;
+      cloudState.cloudMeta = { day: row.day, built: row.built, savedAt: row.savedAt };
+      updateHud(true); fitView(false, true); if (ui.sheet) renderSheet();
+      if (!quiet) toast('已从云端存档恢复 · 第 ' + sim.day + ' 天', 2600);
+      return true;
+    } catch (e) { try { sim.loadState(backup); sim.save(); } catch (e2) {} return false; }
+  }
+  async function cloudPushInner() {
+    if (!cloudState.ready || !cloudState.code) return false;
+    const json = cloudPending || sim.serialize();
+    const rank = MetroSim.saveRank(json);
+    cloudDirty = false;
+    const r = await cloudUpload(cloudState.code, json);
+    if (!r.ok) { cloudState.lastError = r.error || '上传失败'; return false; }
+    cloudState.lastError = '';
+    cloudState.lastSync = Date.now();
+    const res = r.res || {};
+    if (res.kept === 'cloud') {
+      // 云端已有更完整进度：拉回并采用（不覆盖云端）
+      cloudState.cloudMeta = { day: Number(res.day) || 0, built: Number(res.built) || 0, savedAt: Number(res.saved_at) || 0 };
+      const row = await cloudFetch(cloudState.code);
+      if (row.ok && row.row) await cloudAdopt(row.row, false);
+      return true;
+    }
+    cloudState.cloudMeta = { day: rank[1], built: rank[0], savedAt: rank[2] };
+    cloudState.lastPushRank = rank; cloudState.uploadedOnce = true;
+    return true;
+  }
+  async function cloudReconcile(boot) {
+    if (!cloudState.ready || !cloudState.code || cloudState.busy) return;
+    cloudState.busy = true;
+    try {
+      const row = await cloudFetch(cloudState.code);
+      if (!row.ok) { cloudState.lastError = row.error || '读取失败'; return; }
+      if (row.row && cloudValidSave(row.row.payload)) {
+        cloudState.cloudMeta = { day: row.row.day, built: row.row.built, savedAt: row.row.savedAt };
+        const curRank = MetroSim.saveRank(sim.serialize());
+        const cr = MetroSim.saveRank(row.row.payload);
+        if (MetroSim.rankCmp(cr, curRank) > 0) {
+          const okAdopt = await cloudAdopt(row.row, !boot);
+          if (okAdopt) { cloudState.lastError = ''; cloudState.lastSync = Date.now(); cloudDirty = false; return; }
+        }
+      }
+      await cloudPushInner();
+    } catch (e) { cloudState.lastError = String((e && e.message) || e); }
+    finally { cloudState.busy = false; renderSaveIfOpen(); if (cloudDirty) { try { cloudSchedule(cloudPending || sim.serialize()); } catch (e) {} } }
+  }
+  function cloudSchedule(json) {
+    if (!cloudState.ready || !cloudState.code || _booting) return;
+    cloudPending = json; cloudDirty = true;
+    const nr = MetroSim.saveRank(json), lr = cloudState.lastPushRank;
+    const important = !lr || nr[0] !== lr[0] || nr[1] !== lr[1]; // 新铺通区间或进入新一天：尽快上传
+    const wait = important ? 2500 : 30000;
+    const now = Date.now();
+    if (cloudTimer && !(important && cloudDue - now > wait)) return;
+    if (cloudTimer) clearTimeout(cloudTimer);
+    cloudDue = now + wait;
+    cloudTimer = setTimeout(function () { cloudTimer = null; cloudTick(); }, wait);
+  }
+  function cloudTick() { if (!cloudDirty && cloudState.uploadedOnce) return; cloudFlush(false); }
+  function cloudFlush(force) {
+    if (!cloudState.ready || !cloudState.code) return;
+    if (cloudState.busy) { if (force) cloudDirty = true; return; }
+    if (!cloudDirty && !force) return;
+    cloudState.busy = true;
+    Promise.resolve().then(function () { return cloudPushInner(); }).catch(function (e) { cloudState.lastError = String((e && e.message) || e); }).then(function () {
+      cloudState.busy = false; renderSaveIfOpen();
+      if (cloudDirty) { try { cloudSchedule(cloudPending || sim.serialize()); } catch (e) {} }
+    });
+  }
+  function cloudStart() {
+    if (cloudState.started || cloudState.ready) return;
+    if (!cloudAvailable() || !cloudClient()) return;
+    cloudState.started = true;
+    const urlCode = cloudUrlCode();
+    let code = urlCode || normalizeCloudCode(LS.get(CLOUD_CODE_KEY));
+    if (!code) code = newCloudCode();
+    cloudState.code = code; cloudState.fromUrl = !!urlCode;
+    LS.set(CLOUD_CODE_KEY, code); cloudSetUrlCode(code);
+    cloudState.ready = true;
+    cloudReconcile(true).then(function () {
+      if (cloudState.uploadedOnce && !cloudState.fromUrl) renderSaveIfOpen();
+    }).catch(function () {});
+  }
+  async function cloudRestoreByCode(code) {
+    if (!cloudAvailable()) { toast('云端同步仅在线发布版可用'); return; }
+    cloudState.busy = true;
+    try {
+      const r = await cloudFetch(code);
+      if (!r.ok) { toast('读取云端失败：' + (r.error || '网络异常')); return; }
+      if (!r.row) { toast('同步码 ' + code + ' 暂无云端存档'); return; }
+      if (!cloudValidSave(r.row.payload)) { toast('云端存档无效或已损坏，未做改动'); return; }
+      const cur = MetroSim.saveRank(sim.serialize()), cr = MetroSim.saveRank(r.row.payload);
+      if (MetroSim.rankCmp(cr, cur) <= 0) {
+        toast('云端进度（第 ' + r.row.day + ' 天 · 已铺 ' + r.row.built + ' 段）不早于本机，已保留本机更完整进度', 2600);
+        return;
+      }
+      if (!window.confirm('从云端恢复将覆盖本机当前进度（云端：第 ' + r.row.day + ' 天 · 已铺 ' + r.row.built + ' 段）。\n确认继续？')) return;
+      cloudState.code = code; LS.set(CLOUD_CODE_KEY, code); cloudSetUrlCode(code);
+      try { sim.loadState(r.row.payload); sim.save(); } catch (e) { toast('云端存档读取失败'); return; }
+      cloudState.cloudMeta = { day: r.row.day, built: r.row.built, savedAt: r.row.savedAt };
+      cloudState.lastPushRank = cr; cloudState.lastError = ''; cloudState.lastSync = Date.now(); cloudState.uploadedOnce = true;
+      updateHud(true); fitView(false, true); renderSheet();
+      toast('已从云端恢复 · 第 ' + sim.day + ' 天', 2600);
+    } catch (e) { toast('云端恢复失败：' + ((e && e.message) || e)); }
+    finally { cloudState.busy = false; renderSaveIfOpen(); }
+  }
+  function copyText(text) {
+    return new Promise(function (resolve) {
+      const legacy = function () {
+        try {
+          const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.left = '-9999px'; ta.style.top = '0';
+          document.body.appendChild(ta); ta.focus(); ta.select(); try { ta.setSelectionRange(0, text.length); } catch (e) {}
+          const ok = document.execCommand('copy'); ta.remove(); return !!ok;
+        } catch (e) { return false; }
+      };
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(text).then(function () { resolve(true); }, function () { resolve(legacy()); }); return; }
+      } catch (e) {}
+      resolve(legacy());
+    });
+  }
+  function renderSaveIfOpen() {
+    if (ui.sheet !== 'save') return;
+    const ae = document.activeElement; if (ae && ae.id === 'cloudCodeInput') return;
+    const sc = document.getElementById('sheetBody'); const st = sc ? sc.scrollTop : 0;
+    try { renderSheet(); } catch (e) {}
+    const sc2 = document.getElementById('sheetBody'); if (sc2 && st) sc2.scrollTop = st;
+  }
+  window.__metroCloud = { state: cloudState, available: cloudAvailable, restore: cloudRestoreByCode, flush: cloudFlush, start: cloudStart };
 
   /* ---------------- 工具函数 ---------------- */
   function fm(v) {
@@ -2064,9 +2302,40 @@
       '</div></div></div>';
     return h;
   }
+  function cloudCodeDisplay() { return cloudState.code || normalizeCloudCode(LS.get(CLOUD_CODE_KEY)) || ''; }
+  function renderCloudSave() {
+    let h = '';
+    if (!cloudAvailable()) {
+      h += '<div class="sec">云端存档</div><div class="card"><div class="meta" style="margin:0">云端存档仅在线上发布版本可用；当前离线/本地预览不会上传进度，请继续使用下方本机存档与 JSON 导出。</div></div>';
+      return h;
+    }
+    const code = cloudCodeDisplay();
+    const busy = cloudState.busy;
+    const err = !!cloudState.lastError;
+    const stTxt = busy ? '同步中' : err ? '同步异常' : (cloudState.lastSync ? '已同步' : '等待同步');
+    const stCls = busy ? 'blue' : err ? 'orange' : (cloudState.lastSync ? 'on' : 'off');
+    let last = '尚未完成首次云端同步';
+    if (busy) last = '正在与云端核对 / 上传进度…';
+    else if (err) last = '上次同步失败（网络或服务异常），本机进度不受影响，稍后会自动重试';
+    else if (cloudState.lastSync) {
+      const d = new Date(cloudState.lastSync);
+      const tm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+      const cm = cloudState.cloudMeta;
+      last = '上次同步 ' + tm + (cm && cm.day ? ' · 云端第 ' + cm.day + ' 天 · 已铺 ' + cm.built + ' 段' : '');
+    }
+    h += '<div class="sec">云端存档 · 防丢档</div>';
+    h += '<div class="card hl"><div class="card-row"><div class="card-name">云端同步 <span class="pill ' + stCls + '">' + stTxt + '</span></div><span class="cloud-code">' + esc(code || '—') + '</span></div>' +
+      '<div class="meta">同步码是找回进度的唯一凭证。每次自动存档后约 30 秒内（铺通新站、进入新一天约 2.5 秒内，切到后台立即）上传云端；清缓存、换浏览器或换手机后，输入同步码或打开恢复链接即可找回。</div>' +
+      '<div class="meta">' + esc(last) + '</div>' +
+      '<div class="btn-row"><button class="btn soft small" data-act="cloud-copy-code">复制同步码</button><button class="btn small" data-act="cloud-copy-link">复制恢复链接</button><button class="btn soft small" data-act="cloud-sync-now">立即同步</button></div></div>';
+    h += '<div class="card"><div class="card-name">用同步码恢复</div><div class="meta">换设备或本地存档被清理后，输入之前保存的 12 位同步码（或直接打开恢复链接）即可从云端找回。建议把恢复链接存进备忘录 / iCloud。</div>' +
+      '<div class="cloud-in"><input id="cloudCodeInput" maxlength="16" placeholder="ABCD-EFGH-JKLM" autocomplete="off" autocapitalize="characters" spellcheck="false"><button class="btn small" data-act="cloud-restore-code">恢复</button></div></div>';
+    return h;
+  }
   function renderSave() {
-    let h = '<div class="sheet-sub">进度全自动保存、无需手动操作：每次操作、每 3 秒、切到后台或关闭页面时写入本机（主档 + 备份 + 3 份进度快照 + 本地数据库镜像），刷新或版本更新后自动取最完整的一份接上。若曾清理浏览器数据，建议顺手「下载 JSON」留存一份跨设备备份。</div>';
-    h += '<div class="card"><div class="slot-row"><div class="s-main"><b>当前存档状态</b><small>' +
+    let h = '<div class="sheet-sub">进度全自动保存、无需手动操作：每次操作、每 3 秒、切到后台或关闭页面时写入本机（主档 + 备份 + 3 份进度快照 + 本地数据库镜像），并自动同步云端存档；刷新或版本更新后自动取最完整的一份接上。iOS Safari 清理网站数据后，可用同步码 / 恢复链接从云端找回。</div>';
+    h += renderCloudSave();
+    h += '<div class="card"><div class="slot-row"><div class="s-main"><b>当前本机存档状态</b><small>' +
       (sim._saveBroken ? '本地存储写入受限（无痕或空间不足），仅保存在本地数据库镜像' : '自动保存正常') +
       ' · 当前第 ' + sim.day + ' 天 · ' + sim.dateString(sim.day) + ' · ' + Object.keys(sim.segs).filter(k => sim.segs[k].built).length + ' 区间已铺通</small></div><div class="s-btns"><button class="btn soft small" data-act="save-scan">自检恢复</button></div></div></div>';
     h += slotRow('自动存档', AUTO, false);
@@ -2294,7 +2563,15 @@
         LS.set('pmetro.slot3', prev); LS.del(BACKUP);
         SNAPS.forEach(k => LS.del(k));
         IDB_KEYS.forEach(k => SaveDB.del(k));
-        sim.reset(); sim.save(); closeSheet(); ui.stationQuery = ''; toast('已重新开始'); updateHud(); fitView(false, true);
+        sim.reset(); sim.save(); closeSheet(); ui.stationQuery = ''; updateHud(); fitView(false, true);
+        // 云端同步码同步更换：新局上传到新同步码；旧同步码的云端存档作为备份保留、不再被本次游戏覆盖
+        if (cloudState.ready && cloudAvailable()) {
+          if (cloudTimer) { clearTimeout(cloudTimer); cloudTimer = null; }
+          cloudState.code = newCloudCode(); LS.set(CLOUD_CODE_KEY, cloudState.code); cloudSetUrlCode(cloudState.code);
+          cloudState.cloudMeta = null; cloudState.lastPushRank = null; cloudState.uploadedOnce = false; cloudDirty = true; cloudPending = sim.serialize();
+          cloudFlush(true);
+          toast('已重新开始 · 新同步码 ' + cloudState.code + '（旧码云端存档仍保留，可随时恢复）', 3200);
+        } else toast('已重新开始');
         // 删除完成后再写一次空档镜像，避免异步删除与镜像写入乱序复活旧进度
         Promise.all(IDB_KEYS.map(k => SaveDB.del(k))).then(function () {
           _idbPending = sim.serialize(); _snapPending = _idbPending; flushMirror();
@@ -2302,6 +2579,31 @@
         break;
       }
       case 'save-scan': scanAndRecover(); break;
+      case 'cloud-copy-code': {
+        const code = cloudCodeDisplay(); if (!code) { toast('云端同步暂不可用'); break; }
+        copyText(code).then(function (ok) { toast(ok ? '已复制同步码：' + code : '复制失败，请手动记下同步码：' + code, 2400); });
+        break;
+      }
+      case 'cloud-copy-link': {
+        if (!cloudCodeDisplay()) { toast('云端同步暂不可用'); break; }
+        const link = cloudRestoreLink();
+        copyText(link).then(function (ok) { toast(ok ? '已复制恢复链接，建议粘贴到备忘录 / iCloud 保存' : '复制失败，请把当前地址栏网址存入备忘录', 2600); });
+        break;
+      }
+      case 'cloud-sync-now': {
+        if (!cloudAvailable()) { toast('云端同步仅在线发布版可用'); break; }
+        if (!cloudState.ready) { try { cloudStart(); } catch (e) {} toast('正在连接云端存档…', 1400); break; }
+        if (cloudState.busy) { toast('正在同步中…', 1200); break; }
+        cloudFlush(true); toast('正在同步云端存档…', 1400);
+        break;
+      }
+      case 'cloud-restore-code': {
+        const inp = document.getElementById('cloudCodeInput');
+        const code = normalizeCloudCode(inp && inp.value);
+        if (!code) { toast('同步码格式不对：应为 12 位字母数字，例如 ABCD-EFGH-JKLM'); break; }
+        cloudRestoreByCode(code);
+        break;
+      }
       case 'save-store': { const slot = el.dataset.slot; LS.set(slot, sim.serialize()); toast('已存入 ' + (slot.replace('pmetro.slot', '手动槽位 '))); renderSheet(); break; }
       case 'save-load': {
         const slot = el.dataset.slot; const raw = LS.get(slot); if (!raw) { toast('该槽位为空'); break; }
@@ -2514,7 +2816,11 @@
   document.addEventListener('touchstart', unlockAudio, { capture: true, passive: true });
   window.addEventListener('resize', () => { resize(); });
   // 无感知自动存档：页面隐藏/切后台/关闭/刷新/失焦时立即保存，运行中每 3 秒自动保存一次
-  function saveNow(flush) { if (_booting) return; try { sim.save(); } catch (e) {} if (flush) flushMirror(); }
+  function saveNow(flush) {
+    if (_booting) return;
+    try { sim.save(); } catch (e) {}
+    if (flush) { flushMirror(); try { if (cloudDirty) cloudFlush(true); } catch (e) {} }
+  }
   window.addEventListener('pagehide', () => saveNow(true));
   window.addEventListener('beforeunload', () => saveNow(true));
   window.addEventListener('blur', () => saveNow(true));
@@ -2526,6 +2832,7 @@
       try { if (AudioBox.ctx && AudioBox.ctx.state === 'running') AudioBox.ctx.suspend(); } catch (e) {}
     } else {
       if (!_recoveryDone) { try { recoverFromIDB(); } catch (e) {} }
+      if (cloudState.ready && cloudState.lastError) { try { cloudFlush(true); } catch (e) {} }
       if (AudioBox.unlocked && !sim.settings.muted) {
         try { if (AudioBox.ctx && AudioBox.ctx.state === 'suspended') AudioBox.ctx.resume(); } catch (e) {}
         syncAudio();

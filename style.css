@@ -379,6 +379,12 @@ h1, h2, h3, h4, p { margin: 0; }
 .slot-row .s-btns { display: flex; gap: 4px; flex: 0 0 auto; }
 textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; font-size: 11px; background: #f8fbff; resize: vertical; margin-top: 6px; }
 .settings-tracks { margin-top: 6px; padding: 8px; background: var(--soft); border-radius: 12px; }
+/* 存档：云端同步码 */
+.cloud-code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; font-weight: 800; letter-spacing: 1px; color: #1f4fa8; background: #eaf1ff; border: 1px solid #cbdcff; border-radius: 9px; padding: 3px 8px; white-space: nowrap; -webkit-user-select: text; user-select: text; }
+.cloud-in { display: flex; gap: 6px; margin-top: 8px; }
+.cloud-in input { flex: 1; min-width: 0; padding: 9px 10px; border: 1px solid #dbe6f3; border-radius: 11px; font-size: 13px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; outline: none; background: #fff; }
+.cloud-in input:focus { border-color: #9fc0ff; }
+.cloud-in .btn { flex: 0 0 auto; }
 
 /* ---------- 提示 ---------- */
 .toast {
