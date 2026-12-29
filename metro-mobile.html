@@ -260,6 +260,19 @@ h1, h2, h3, h4, p { margin: 0; }
 .st-row-tags { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .st-row .meta { margin-top: 4px; }
 .st-row .btn.small { flex: 0 0 auto; }
+.sec small { font-weight: 400; font-size: 10px; color: #93a4b6; letter-spacing: 0; margin-left: 4px; }
+/* 车站管理 · 尚未建设清单（按预计造价从高到低） */
+.ust-card { padding: 10px 12px 8px; }
+.ust-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding-bottom: 2px; }
+.ust-head b { font-size: 12px; font-weight: 800; color: #3d4f63; }
+.ust-head small { font-size: 10px; color: #8b9bad; }
+.ust-row { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 8px 2px; border-top: 1px dashed #e4edf6; background: none; }
+.ust-row:active { background: #f4f8ff; }
+.ust-main { flex: 1; min-width: 0; display: block; }
+.ust-name { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 13px; font-weight: 800; color: var(--ink); }
+.ust-main .meta { display: block; margin-top: 3px; font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ust-side { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.ust-price { font-size: 12.5px; font-weight: 800; color: #d88600; white-space: nowrap; }
 .line-tag { font-size: 10.5px; font-weight: 800; color: #fff; border-radius: 6px; padding: 2px 7px; white-space: nowrap; }
 .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
 .bar { height: 6px; border-radius: 999px; background: #e9eff6; overflow: hidden; margin-top: 5px; }
@@ -588,7 +601,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-29h';
+      this.build = '2026-12-29i';
       this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
@@ -1042,6 +1055,66 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
         const info = this.buildLineInfo(lid);
         if (info && info.seg) out.push(info.seg);
       }
+      return out;
+    }
+    // 全网车站建设总览：已建成 / 已通车 / 待通车 / 尚未建设 / 在建区间 / 当前可开工段数
+    stationBuildStats() {
+      const total = D.STATIONS_LIST.length;
+      let built = 0, served = 0;
+      for (const n in this.stations) {
+        const st = this.stations[n]; if (!st.built) continue;
+        built++;
+        if (this._served && this._served.stops && this._served.stops[n]) served++;
+      }
+      let building = 0;
+      for (const id in this.segs) if (this.segs[id].building) building++;
+      let ready = 0;
+      for (const L of D.LINES) { const info = this.buildLineInfo(L.id); if (info && info.seg) ready++; }
+      return { total, built, served, waitOpen: built - served, unbuilt: Math.max(0, total - built), building, ready, pct: total ? built / total : 0 };
+    }
+    // 尚未建设的车站清单：按预计建站造价从高到低排序
+    // 造价 = 可从已建成邻站延伸的相邻未建区间中最低者（无已建邻站时取全部相邻未建区间中最低者，按该线设计时速制式估算）
+    // status：ready 当前可立即开工 / building 相邻区间在建（完工后通车）/ far 需先逐站延伸
+    unbuiltStations() {
+      const nextByStation = {};
+      for (const L of D.LINES) {
+        const info = this.buildLineInfo(L.id);
+        if (info && info.seg && info.nextName) nextByStation[info.nextName] = { lineId: L.id, segId: info.seg.id };
+      }
+      const out = [];
+      for (const n in this.stations) {
+        if (this.stations[n].built) continue;
+        const d = DEF[n]; const cands = [];
+        for (const lid of (d.lines || [])) {
+          const L = LINE[lid]; if (!L) continue;
+          const idx = L.stations.indexOf(n); if (idx < 0) continue;
+          for (const si of [idx - 1, idx]) {
+            if (si < 0 || si >= L.segKm.length) continue;
+            const sg = this.segs[lid + ':' + si]; if (!sg || sg.built || sg.closed) continue;
+            const grade = L.vmax;
+            const cost = Math.round(sg.km * (P.gradeCostWanPerKm[grade] || P.gradeCostWanPerKm[80]) * 10000);
+            const nb = L.stations[si === idx ? idx + 1 : idx - 1];
+            cands.push({
+              segId: sg.id, lineId: lid, lineName: L.name, nick: L.nick, grade, km: sg.km, cost,
+              from: nb, fromBuilt: !!(this.stations[nb] && this.stations[nb].built), building: !!sg.building,
+            });
+          }
+        }
+        if (!cands.length) continue;
+        const reach = cands.filter(c => c.fromBuilt);
+        const pool = reach.length ? reach : cands;
+        const paid = pool.filter(c => c.cost > 0); // 数据里个别 0 里程区间造价为 0，报价优先取有效造价的相邻区间
+        const best = (paid.length ? paid : pool).slice().sort((a, b) => a.cost - b.cost || a.km - b.km || (a.segId < b.segId ? -1 : a.segId > b.segId ? 1 : 0))[0];
+        const bld = cands.find(c => c.building) || null;
+        const ready = nextByStation[n] || null;
+        out.push({
+          name: n, tier: d.tier, weight: d.weight, lines: d.lines || [], price: best.cost, quote: best,
+          building: bld ? { segId: bld.segId, lineName: bld.lineName, from: bld.from } : null,
+          ready: ready ? { lineId: ready.lineId, segId: ready.segId } : null,
+          status: ready ? 'ready' : bld ? 'building' : 'far',
+        });
+      }
+      out.sort((a, b) => b.price - a.price || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
       return out;
     }
     buildCost(segId, grade) {
@@ -2718,7 +2791,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     autoOpen: false, autoArmed: false,
     newLine: { lineId: null, fromIdx: 0, toIdx: 1, model: 'a6', consist: 'std', hw: 480, service: 'local' },
     shortturn: { lineId: 'L1', period: 'am', fromIdx: 0, toIdx: 1, stops: [], model: 'a6', consist: 'std', hw: 300, touched: false, dirty: false },
-    stationsQuery: '', settingsTracksOpen: false, importText: '', importConfirm: '', reportShown: false, report: null,
+    stationsQuery: '', stationsFilter: 'all', stUnbuiltShown: 24, stBuiltShown: 40, locateName: '', locateUntil: 0, settingsTracksOpen: false, importText: '', importConfirm: '', reportShown: false, report: null,
   };
 
   /* ---------------- 地图绘制 ---------------- */
@@ -3264,13 +3337,22 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       if (!targets[tgt] || targets[tgt].p < pr) targets[tgt] = { p: pr, line: L };
     }
 
-    // 4) 未建车站（小灰点）
+    // 4) 未建车站（小灰点）；从「车站管理」定位的车站加脉冲环与站名
     ctx.save();
     for (const s of D.STATIONS_LIST) {
       if (sim.stations[s.name].built || targets[s.name]) continue;
       const p = ST[s.name], q = sxy(p.x, p.y); if (q.x < -12 || q.x > W + 12 || q.y < -12 || q.y > H + 12) continue;
       ctx.beginPath(); ctx.arc(q.x, q.y, showPlan ? 2.3 : 2.0, 0, TAU); ctx.fillStyle = showPlan ? 'rgba(255,255,255,.92)' : 'rgba(255,255,255,.72)'; ctx.fill();
       ctx.lineWidth = 1.0; ctx.strokeStyle = showPlan ? 'rgba(148, 166, 188, .68)' : 'rgba(148, 166, 188, .46)'; ctx.stroke();
+      if (ui.locateName === s.name && now < (ui.locateUntil || 0)) {
+        const pl = 0.5 + 0.5 * Math.sin(now / 260);
+        ctx.beginPath(); ctx.arc(q.x, q.y, 9 + pl * 2.4, 0, TAU); ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(47,107,255,.88)'; ctx.stroke();
+        ctx.beginPath(); ctx.arc(q.x, q.y, 15, 0, TAU); ctx.fillStyle = 'rgba(47,107,255,.12)'; ctx.fill();
+        ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+        ctx.font = '800 11px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+        ctx.lineWidth = 3.4; ctx.strokeStyle = 'rgba(248,251,254,.96)'; ctx.strokeText(s.name, q.x + 13, q.y + 1);
+        ctx.fillStyle = '#2f6bff'; ctx.fillText(s.name, q.x + 13, q.y + 1);
+      }
     }
     ctx.restore();
 
@@ -4104,33 +4186,79 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     return h;
   }
 
+  function stBuiltCard(x) {
+    const over = Math.max(0, x.parked - x.platforms);
+    const tier = x.tier === 'hub' ? '枢纽站' : x.tier === 'interchange' ? '换乘站' : '普通站';
+    const capNow = sim.cash >= x.expandCost; const maxed = x.platforms >= x.maxPlatforms;
+    return '<div class="card"><div class="card-row"><div class="card-name">' + esc(x.name) + ' <span class="pill">' + tier + '</span>' + (x.served ? '' : ' <span class="pill orange">待通车</span>') + ' ' + x.def.lines.map(id => '<span class="dot" style="background:' + sim.line(id).color + '"></span>').join('') + '</div>' +
+      '<span class="pill ' + (over ? 'red' : x.parked ? 'blue' : 'on') + '">站台 ' + x.platforms + '/' + x.maxPlatforms + ' · 站内 ' + x.parked + (over ? '（超' + over + '）' : '') + '</span></div>' +
+      '<div class="kv-grid"><div class="kv"><span>待运</span><b>' + x.waiting + ' 人</b></div><div class="kv"><span>运走率</span><b class="' + (x.serveRate >= 0.95 ? 'good' : x.serveRate >= 0.7 ? 'warn' : 'bad') + '">' + pc(x.serveRate) + '</b></div>' +
+      '<div class="kv"><span>日需求</span><b>' + fm(x.demand) + ' 人</b></div><div class="kv"><span>客流上限</span><b>' + pc(x.ratio) + ' · ' + fm(x.waiting) + '/' + fm(x.cap) + '</b></div></div>' +
+      '<div class="bar ' + (x.ratio > 0.95 ? 'red' : '') + '"><i style="width:' + Math.round(clamp(x.ratio, 0, 1) * 100) + '%"></i></div>' +
+      '<div class="btn-row"><button class="btn soft small" data-act="open-board" data-id="' + x.name + '">查看详情</button>' +
+      '<button class="btn small ' + (maxed || !capNow ? '' : 'orange') + '" data-act="expand-platform" data-id="' + x.name + '" ' + (maxed || !capNow ? 'disabled' : '') + '>' + (maxed ? '站台已到顶' : '+1 站台 · ' + money(x.expandCost)) + '</button></div></div>';
+  }
+  function stUnbuiltRow(u) {
+    const q = u.quote;
+    const tier = u.tier === 'hub' ? '枢纽站' : u.tier === 'interchange' ? '换乘站' : '普通站';
+    const dots = u.lines.map(id => '<span class="dot" style="background:' + sim.line(id).color + '"></span>').join('');
+    const stPill = u.status === 'ready' ? '<span class="pill on">可立即开工</span>' : u.status === 'building' ? '<span class="pill orange">在建 · 完工通车</span>' : '<span class="pill off">需先延伸</span>';
+    return '<button class="ust-row" data-act="locate-st" data-id="' + esc(u.name) + '">' +
+      '<span class="ust-main"><span class="ust-name">' + esc(u.name) + ' <span class="pill">' + tier + '</span> ' + dots + '</span>' +
+      '<span class="meta">' + esc(q.lineName) + ' · 从 ' + esc(q.from) + ' 延伸 · ' + q.km.toFixed(2) + ' km · ' + q.grade + ' 级</span></span>' +
+      '<span class="ust-side"><b class="ust-price">' + money(u.price) + '</b>' + stPill + '</span></button>';
+  }
   function stListHTML() {
     const q = (ui.stationsQuery || '').trim();
-    const built = sim._builtList.map(n => sim.stationInfo(n)).sort((a, b) => b.waitingExact - a.waitingExact || b.demand - a.demand);
-    const list = built.filter(x => !q || x.name.indexOf(q) >= 0);
-    if (!list.length) return '<div class="empty">没有匹配的车站</div>';
+    const f = ui.stationsFilter || 'all';
+    const stats = sim.stationBuildStats();
+    const match = name => !q || name.indexOf(q) >= 0;
     let h = '';
-    for (const x of list.slice(0, 80)) {
-      const L = sim.line(x.def.lines[0]); const over = Math.max(0, x.parked - x.platforms);
-      const tier = x.tier === 'hub' ? '枢纽站' : x.tier === 'interchange' ? '换乘站' : '普通站';
-      const capNow = sim.cash >= x.expandCost; const maxed = x.platforms >= x.maxPlatforms;
-      h += '<div class="card"><div class="card-row"><div class="card-name">' + esc(x.name) + ' <span class="pill">' + tier + '</span>' + (x.served ? '' : ' <span class="pill orange">待通车</span>') + ' ' + x.def.lines.map(id => '<span class="dot" style="background:' + sim.line(id).color + '"></span>').join('') + '</div>' +
-        '<span class="pill ' + (over ? 'red' : x.parked ? 'blue' : 'on') + '">站台 ' + x.platforms + '/' + x.maxPlatforms + ' · 站内 ' + x.parked + (over ? '（超' + over + '）' : '') + '</span></div>' +
-        '<div class="kv-grid"><div class="kv"><span>待运</span><b>' + x.waiting + ' 人</b></div><div class="kv"><span>运走率</span><b class="' + (x.serveRate >= 0.95 ? 'good' : x.serveRate >= 0.7 ? 'warn' : 'bad') + '">' + pc(x.serveRate) + '</b></div>' +
-        '<div class="kv"><span>日需求</span><b>' + fm(x.demand) + ' 人</b></div><div class="kv"><span>客流上限</span><b>' + pc(x.ratio) + ' · ' + fm(x.waiting) + '/' + fm(x.cap) + '</b></div></div>' +
-        '<div class="bar ' + (x.ratio > 0.95 ? 'red' : '') + '"><i style="width:' + Math.round(clamp(x.ratio, 0, 1) * 100) + '%"></i></div>' +
-        '<div class="btn-row"><button class="btn soft small" data-act="open-board" data-id="' + x.name + '">查看详情</button>' +
-        '<button class="btn small ' + (maxed || !capNow ? '' : 'orange') + '" data-act="expand-platform" data-id="' + x.name + '" ' + (maxed || !capNow ? 'disabled' : '') + '>' + (maxed ? '站台已到顶' : '+1 站台 · ' + money(x.expandCost)) + '</button></div></div>';
+    // 1) 尚未建设：按预计建站造价从高到低，排在已建成车站之前
+    if (f !== 'built' && stats.unbuilt > 0) {
+      const allU = sim.unbuiltStations().filter(x => match(x.name) || (q && x.quote && String(x.quote.from).indexOf(q) >= 0));
+      if (!q || allU.length) {
+        const cap = q ? 300 : Math.max(24, ui.stUnbuiltShown || 24);
+        const shown = allU.slice(0, cap);
+        h += '<div class="card ust-card"><div class="ust-head"><b>尚未建设 ' + stats.unbuilt + ' 座</b><small>预计造价从高到低 · 点击可在图上定位</small></div>';
+        for (const u of shown) h += stUnbuiltRow(u);
+        if (allU.length > shown.length) h += '<button class="btn soft small block" data-act="st-more-unbuilt" style="margin-top:8px">展开更多（还有 ' + (allU.length - shown.length) + ' 座）</button>';
+        else if (shown.length) h += '<div class="foot-note" style="margin:2px 0 4px">造价为从已建成邻站延伸该站的最低区间造价（按本线设计时速制式估算）；「可立即开工」可在「建设」面板直接开工。全部 ' + stats.unbuilt + ' 座已列出。</div>';
+        h += '</div>';
+      }
     }
-    if (list.length > 80) h += '<div class="foot-note">仅显示前 80 座车站，可用搜索缩小范围。</div>';
+    // 2) 已建成：排在后面，站台扩建价从高到低，站台已到顶（建设完毕）的再往后
+    if (f !== 'unbuilt' && stats.built > 0) {
+      const allB = sim._builtList.map(n => sim.stationInfo(n)).filter(x => match(x.name));
+      if (!q || allB.length) {
+        allB.sort((a, b) => {
+          const am = a.platforms >= a.maxPlatforms, bm = b.platforms >= b.maxPlatforms;
+          if (am !== bm) return am ? 1 : -1;
+          if (!am && b.expandCost !== a.expandCost) return b.expandCost - a.expandCost;
+          return b.waitingExact - a.waitingExact || b.demand - a.demand;
+        });
+        const capB = q ? 300 : Math.max(40, ui.stBuiltShown || 40);
+        const shownB = allB.slice(0, capB);
+        h += '<div class="sec">已建成 ' + stats.built + ' 座 <small>站台扩建价从高到低 · 已到顶排在后面</small></div>';
+        for (const x of shownB) h += stBuiltCard(x);
+        if (allB.length > shownB.length) h += '<button class="btn soft small block" data-act="st-more-built">展开更多（还有 ' + (allB.length - shownB.length) + ' 座）</button>';
+        else if (shownB.length && allB.length > 12) h += '<div class="foot-note" style="margin:2px 0 4px">已列出全部 ' + allB.length + ' 座已建成车站；点击「查看详情」进入本站大屏。</div>';
+      }
+    }
+    if (!h) h = '<div class="empty">' + (q ? '没有匹配的车站' : (f === 'unbuilt' ? '全部车站均已建成' : '暂无车站')) + '</div>';
     return h;
   }
   function renderStations() {
-    let h = '<div class="sheet-sub">一座站台停一列，仅限发车；站台规模决定客流上限</div>';
+    const stats = sim.stationBuildStats();
+    const f = ui.stationsFilter || 'all';
+    const pct = Math.round(clamp(stats.pct, 0, 1) * 100);
+    let h = '<div class="sheet-sub">全网 ' + stats.total + ' 座车站 · 已建成 ' + stats.built + ' 座 · 尚未建设 ' + stats.unbuilt + ' 座</div>';
+    h += '<div class="card"><div class="card-row"><div class="card-name">车站建设进度</div><span class="pill ' + (stats.unbuilt ? 'blue' : 'on') + '">剩余 ' + stats.unbuilt + ' 座未建</span></div>' +
+      '<div class="bar ' + (stats.unbuilt ? '' : 'green') + '"><i style="width:' + pct + '%"></i></div>' +
+      '<div class="meta" style="margin-top:6px">已建成 ' + stats.built + '/' + stats.total + ' 座（' + pct + '%）· 已通车 ' + stats.served + ' 座' + (stats.waitOpen ? ' · 待通车 ' + stats.waitOpen + ' 座（通车后才产生客流）' : '') + ' · 在建 ' + stats.building + ' 段 · 当前可开工 ' + stats.ready + ' 段</div></div>';
+    h += '<div class="chips" style="margin-bottom:8px">' + [['all', '全部 ' + stats.total], ['unbuilt', '尚未建设 ' + stats.unbuilt], ['built', '已建成 ' + stats.built]].map(it => '<button class="chip ' + (f === it[0] ? 'on' : '') + '" data-act="st-filter" data-id="' + it[0] + '">' + it[1] + '</button>').join('') + '</div>';
     h += '<input id="stSearch" placeholder="搜索车站名，如 车公庙 / 罗湖" value="' + esc(ui.stationsQuery) + '" style="width:100%;padding:10px 12px;border:1px solid #e3ebf3;border-radius:12px;background:#fff;font-size:12px;outline:none;margin-bottom:8px">';
-    const stAll = sim._builtList.map(n => sim.stationInfo(n));
-    const stServed = stAll.filter(x => x.served).length, stWait = stAll.length - stServed;
-    h += '<div class="meta" style="margin:0 2px 8px">已通车 ' + stServed + ' 座' + (stWait ? ' · 待通车 ' + stWait + ' 座（通车后才产生客流）' : '') + ' · 点击站名查看「本站大屏」</div><div id="stList">' + stListHTML() + '</div>';
+    h += '<div id="stList">' + stListHTML() + '</div>';
     return h;
   }
 
@@ -4430,6 +4558,19 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       case 'expand-platform': {
         const res = sim.expandPlatform(id); if (res.ok) { sim.save(); toast(res.msg); } else toast(res.msg);
         renderSheet(); updateHud(); break;
+      }
+      case 'st-filter': ui.stationsFilter = (id === 'built' || id === 'unbuilt') ? id : 'all'; ui.stUnbuiltShown = 24; ui.stBuiltShown = 40; renderSheet(); break;
+      case 'st-more-unbuilt': ui.stUnbuiltShown = Math.max(24, ui.stUnbuiltShown || 24) + 40; renderSheet(); break;
+      case 'st-more-built': ui.stBuiltShown = Math.max(40, ui.stBuiltShown || 40) + 40; renderSheet(); break;
+      case 'locate-st': {
+        const p = ST[id]; if (!p) break;
+        view.cx = p.x; view.cy = p.y; view.scale = Math.max(view.scale, 12);
+        ui.selStation = id; ui.locateName = id; ui.locateUntil = performance.now() + 6000;
+        const st = sim.stations[id];
+        let msg = '已定位：' + id;
+        if (st && !st.built) { const u = sim.unbuiltStations().find(x => x.name === id); if (u) msg += ' · 尚未建设，预计造价 ' + money(u.price); }
+        closeSheet(); toast(msg, 1800);
+        break;
       }
       case 'toggle-report': sim.settings.dailyReport = !sim.settings.dailyReport; sim.save(); renderSheet(); break;
       case 'toggle-old': sim.settings.oldPlayer = !sim.settings.oldPlayer; sim.save(); renderSheet(); if (sim.settings.oldPlayer) toast('老玩家模式已开启：开线自动配车、车型全解锁'); break;

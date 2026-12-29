@@ -76,7 +76,7 @@
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-29h';
+      this.build = '2026-12-29i';
       this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
@@ -530,6 +530,66 @@
         const info = this.buildLineInfo(lid);
         if (info && info.seg) out.push(info.seg);
       }
+      return out;
+    }
+    // 全网车站建设总览：已建成 / 已通车 / 待通车 / 尚未建设 / 在建区间 / 当前可开工段数
+    stationBuildStats() {
+      const total = D.STATIONS_LIST.length;
+      let built = 0, served = 0;
+      for (const n in this.stations) {
+        const st = this.stations[n]; if (!st.built) continue;
+        built++;
+        if (this._served && this._served.stops && this._served.stops[n]) served++;
+      }
+      let building = 0;
+      for (const id in this.segs) if (this.segs[id].building) building++;
+      let ready = 0;
+      for (const L of D.LINES) { const info = this.buildLineInfo(L.id); if (info && info.seg) ready++; }
+      return { total, built, served, waitOpen: built - served, unbuilt: Math.max(0, total - built), building, ready, pct: total ? built / total : 0 };
+    }
+    // 尚未建设的车站清单：按预计建站造价从高到低排序
+    // 造价 = 可从已建成邻站延伸的相邻未建区间中最低者（无已建邻站时取全部相邻未建区间中最低者，按该线设计时速制式估算）
+    // status：ready 当前可立即开工 / building 相邻区间在建（完工后通车）/ far 需先逐站延伸
+    unbuiltStations() {
+      const nextByStation = {};
+      for (const L of D.LINES) {
+        const info = this.buildLineInfo(L.id);
+        if (info && info.seg && info.nextName) nextByStation[info.nextName] = { lineId: L.id, segId: info.seg.id };
+      }
+      const out = [];
+      for (const n in this.stations) {
+        if (this.stations[n].built) continue;
+        const d = DEF[n]; const cands = [];
+        for (const lid of (d.lines || [])) {
+          const L = LINE[lid]; if (!L) continue;
+          const idx = L.stations.indexOf(n); if (idx < 0) continue;
+          for (const si of [idx - 1, idx]) {
+            if (si < 0 || si >= L.segKm.length) continue;
+            const sg = this.segs[lid + ':' + si]; if (!sg || sg.built || sg.closed) continue;
+            const grade = L.vmax;
+            const cost = Math.round(sg.km * (P.gradeCostWanPerKm[grade] || P.gradeCostWanPerKm[80]) * 10000);
+            const nb = L.stations[si === idx ? idx + 1 : idx - 1];
+            cands.push({
+              segId: sg.id, lineId: lid, lineName: L.name, nick: L.nick, grade, km: sg.km, cost,
+              from: nb, fromBuilt: !!(this.stations[nb] && this.stations[nb].built), building: !!sg.building,
+            });
+          }
+        }
+        if (!cands.length) continue;
+        const reach = cands.filter(c => c.fromBuilt);
+        const pool = reach.length ? reach : cands;
+        const paid = pool.filter(c => c.cost > 0); // 数据里个别 0 里程区间造价为 0，报价优先取有效造价的相邻区间
+        const best = (paid.length ? paid : pool).slice().sort((a, b) => a.cost - b.cost || a.km - b.km || (a.segId < b.segId ? -1 : a.segId > b.segId ? 1 : 0))[0];
+        const bld = cands.find(c => c.building) || null;
+        const ready = nextByStation[n] || null;
+        out.push({
+          name: n, tier: d.tier, weight: d.weight, lines: d.lines || [], price: best.cost, quote: best,
+          building: bld ? { segId: bld.segId, lineName: bld.lineName, from: bld.from } : null,
+          ready: ready ? { lineId: ready.lineId, segId: ready.segId } : null,
+          status: ready ? 'ready' : bld ? 'building' : 'far',
+        });
+      }
+      out.sort((a, b) => b.price - a.price || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
       return out;
     }
     buildCost(segId, grade) {
