@@ -24,14 +24,22 @@
     function open() {
       if (!('indexedDB' in window)) return Promise.reject(new Error('no-idb'));
       if (!dbp) dbp = new Promise(function (res, rej) {
+        let done = false;
+        const tm = setTimeout(function () { if (!done) { done = true; rej(new Error('idb-timeout')); } }, 4000);
+        const settle = function (ok, val) { if (done) return; done = true; clearTimeout(tm); ok ? res(val) : rej(val); };
         try {
           const req = indexedDB.open(DB_NAME, 1);
           req.onupgradeneeded = function () { try { req.result.createObjectStore(STORE); } catch (e) {} };
-          req.onsuccess = function () { res(req.result); };
-          req.onerror = function () { rej(req.error || new Error('idb-open')); };
-          req.onblocked = function () { rej(new Error('idb-blocked')); };
-        } catch (e) { rej(e); }
-      });
+          req.onsuccess = function () {
+            const db = req.result;
+            try { db.onversionchange = function () { db.close(); dbp = null; }; } catch (e) {}
+            try { db.onclose = function () { dbp = null; }; } catch (e) {}
+            settle(true, db);
+          };
+          req.onerror = function () { settle(false, req.error || new Error('idb-open')); };
+          req.onblocked = function () { settle(false, new Error('idb-blocked')); };
+        } catch (e) { settle(false, e); }
+      }).catch(function (e) { dbp = null; throw e; });
       return dbp;
     }
     function put(key, val) {
@@ -58,7 +66,7 @@
         });
       }).catch(function () { return false; });
     }
-    return { put: put, get: get, del: del };
+    return { open: open, put: put, get: get, del: del };
   })();
   let _booting = true, _idbTimer = null, _idbPending = null, _snapPending = null, _warnedStorage = false;
   function saveBestSnapshot(json) {
@@ -121,6 +129,7 @@
   // 启动核对：主档有效时立即放行常规自动保存，再异步比对 IndexedDB；主档缺失/损坏时先等待镜像恢复，
   // 避免新空档在恢复前把旧镜像覆盖掉（rank 单调保护额外兜底）。
   function recoverFromIDB() {
+    if ('indexedDB' in window) SaveDB.open().catch(function () {}); // 预热本地数据库连接，缩短冷启动恢复耗时
     const local = localCandidates();
     const fastBoot = sim._loadInfo === 'main' && local.length > 0;
     if (fastBoot) _booting = false;
@@ -129,12 +138,19 @@
       if (!localCandidates().length) sim.save();
       flushMirror();
     };
-    const timer = setTimeout(finish, 1500);
-    readIDB(IDB_BOOT_KEYS).then(function (idb) {
-      clearTimeout(timer);
-      try { applyBestCandidate(local.concat(idb.filter(x => typeof x.raw === 'string')), false); } catch (e) {}
-      finish();
-    }).catch(function () { clearTimeout(timer); finish(); });
+    const timer = setTimeout(finish, 2500);
+    let tries = 0;
+    const attempt = function () {
+      readIDB(IDB_BOOT_KEYS).then(function (idb) {
+        clearTimeout(timer);
+        try { applyBestCandidate(local.concat(idb.filter(x => typeof x.raw === 'string')), false); } catch (e) {}
+        finish();
+      }).catch(function () {
+        if (++tries < 3) setTimeout(attempt, 600);
+        else { clearTimeout(timer); finish(); }
+      });
+    };
+    attempt();
   }
   function scanAndRecover() {
     readIDB(IDB_KEYS).then(function (idb) {
@@ -1281,9 +1297,10 @@
   }
   let OPEN_HITS = [];
   function autoOpenRoute(routeId, station, kind, fromIdx, toIdx, lineId) {
+    const dm = ui.dispatch;
     let res;
-    if (kind === 'newline') {
-      const dm = ui.dispatch;
+    if (lineId) res = sim.openLineStation(lineId, station, { modelId: dm.model, consist: dm.consist, headway: dm.hw });
+    else if (kind === 'newline') {
       res = sim.createRoute({ lineId, fromIdx, toIdx, modelId: dm.model, consist: dm.consist, headway: dm.hw, service: 'local' });
       if (res.ok) res.msg = '已发车 · ' + sim.routeLabel(res.route);
     } else res = sim.extendRoute(routeId, station);
@@ -1393,7 +1410,7 @@
   }
 
   function renderBuild() {
-    let h = '<div class="sheet-sub">资金 ' + money(sim.cash) + ' · 累计建设投入 ' + money(totalInvest()) + ' · 由已通车车站向相邻车站延伸</div><div class="card hl" style="margin-bottom:8px"><div class="meta" style="margin:0">铺通任意 1 个相邻区间即可发车，无需整条线路全部铺完。完工后地图与顶部会出现「发车 / 通车」气泡，点击即可一键接入并载客。</div></div>';
+    let h = '<div class="sheet-sub">资金 ' + money(sim.cash) + ' · 累计建设投入 ' + money(totalInvest()) + ' · 由已通车车站向相邻车站延伸</div><div class="card hl" style="margin-bottom:8px"><div class="meta" style="margin:0">铺通任意 1 个相邻区间即可发车，无需整条线路全部铺完。完工后地图与顶部会出现「发车 / 通车」气泡，点击后本线主交路会一次性延长至所有已铺通车站（不是两站短途接驳）。</div></div>';
     h += '<div class="sec">建设制式</div><div class="foot-note" style="margin-top:0">每条区间按本线可选制式单独选择：制式越高区间运行越快、造价越高。80 级适用于全部线路；100 / 120 级仅 11 / 13 / 14 / 20 号快线可选，其余线路设计时速 80 km/h，只能按 80 级建设。</div>';
     const list = sim.buildableSegs();
     h += '<div class="sec">可开工 ' + list.length + ' 段</div>';
@@ -1653,7 +1670,7 @@
     const name = ui.args.station; const def = D.STATIONS[name]; const info = sim.stationInfo(name);
     let h = '<div class="sheet-sub">站内列车 ' + info.parked + ' 列 · 站台 ' + info.platforms + ' 座 · 资金 ' + money(sim.cash) + '</div>';
     if (!sim.stations[name].built) return h + '<div class="empty">该站尚未通车</div>';
-    if (!info.served) h += '<div class="card hl" style="margin-bottom:8px"><div class="meta" style="margin:0;color:#b45309">本站已铺通但尚未接入交路：点下方「发车」即创建交路并开始载客（无需整条线路铺完）；若与既有交路端点相邻，也可点地图上的绿色「通车」气泡一键接入。</div></div>';
+    if (!info.served) h += '<div class="card hl" style="margin-bottom:8px"><div class="meta" style="margin:0;color:#b45309">本站已铺通但尚未接入交路：点下方「发车」或地图上的「通车 / 发车」气泡，即可把本线主交路一次性延长至所有已铺通车站并开始载客（无需整条线路铺完，也不会只建两站短交路）。</div></div>';
     const dirs = [];
     for (const lid of def.lines) {
       const L = sim.line(lid); const idx = L.stations.indexOf(name);
@@ -1676,7 +1693,7 @@
     const can = !!dm.dir && unlocked && sim.cash >= price;
     h += '<div style="height:12px"></div><button class="btn block big" data-act="do-dispatch" ' + (can ? '' : 'disabled') + '>' + (dirs.length ? '发车（' + money(price) + ' / 列）' : '暂无可发方向') + '</button>';
     h += '<div class="btn-row"><button class="btn ghost" data-act="open-board" data-id="' + name + '">车站详情 · 本站大屏</button><button class="btn ghost" data-act="close-sheet">取消</button></div>';
-    h += '<div class="foot-note">首次发车会购买 1 列并创建往返交路；若该区间已有交路，发车会直接为该交路增开 1 列。</div>';
+    h += '<div class="foot-note">首次发车会购买 1 列，并把本线主交路一次性延长至所有已铺通车站；若该区间已有交路，发车会直接为该交路增开 1 列。</div>';
     return h;
   }
 
@@ -2182,7 +2199,7 @@
       let h = '';
       pending.slice(0, 3).forEach(p => {
         const isNew = p.kind === 'newline';
-        h += '<button class="bchip open-link" data-act="auto-open" data-id="' + esc(p.station) + '" data-route="' + p.routeId + '" data-kind="' + (p.kind || 'extend') + '" data-from="' + p.fromIdx + '" data-to="' + p.toIdx + '" data-line="' + p.lineId + '"><span class="bdot" style="background:' + p.color + '"></span><span class="btxt">' + (isNew ? '新线 ' + esc(p.lineName) + ' · ' + esc(p.station) : '新站 ' + esc(p.station) + ' · 接入' + esc(p.lineName)) + '</span><b>' + (isNew ? '发车 ›' : '通车 ›') + '</b></button>';
+        h += '<button class="bchip open-link" data-act="auto-open" data-id="' + esc(p.station) + '" data-route="' + p.routeId + '" data-kind="' + (p.kind || 'extend') + '" data-from="' + p.fromIdx + '" data-to="' + p.toIdx + '" data-line="' + p.lineId + '"><span class="bdot" style="background:' + p.color + '"></span><span class="btxt">' + (isNew ? '新线 ' + esc(p.lineName) + ' · ' + esc(p.station) : '新站 ' + esc(p.station) + ' · ' + esc(p.lineName) + ' 延伸至全段') + '</span><b>' + (isNew ? '发车 ›' : '通车 ›') + '</b></button>';
       });
       if (pending.length > 3) h += '<div class="bchip more">+' + (pending.length - 3) + ' 个新站/新线待开通</div>';
       building.slice(0, 3).forEach(s => {
@@ -2259,14 +2276,14 @@
   document.addEventListener('touchstart', unlockAudio, { capture: true, passive: true });
   window.addEventListener('resize', () => { resize(); });
   // 无感知自动存档：页面隐藏/切后台/关闭/刷新/失焦时立即保存，运行中每 3 秒自动保存一次
-  function saveNow() { try { sim.save(); } catch (e) {} }
-  window.addEventListener('pagehide', saveNow);
-  window.addEventListener('beforeunload', saveNow);
-  window.addEventListener('blur', saveNow);
-  try { if ('onfreeze' in document) document.addEventListener('freeze', saveNow); } catch (e) {}
+  function saveNow(flush) { try { sim.save(); } catch (e) {} if (flush) flushMirror(); }
+  window.addEventListener('pagehide', () => saveNow(true));
+  window.addEventListener('beforeunload', () => saveNow(true));
+  window.addEventListener('blur', () => saveNow(true));
+  try { if ('onfreeze' in document) document.addEventListener('freeze', () => saveNow(true)); } catch (e) {}
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) {
-      saveNow();
+      saveNow(true);
       try { if (AudioBox.ctx && AudioBox.ctx.state === 'running') AudioBox.ctx.suspend(); } catch (e) {}
     } else if (AudioBox.unlocked && !sim.settings.muted) {
       try { if (AudioBox.ctx && AudioBox.ctx.state === 'suspended') AudioBox.ctx.resume(); } catch (e) {}

@@ -75,7 +75,7 @@
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-29b';
+      this.build = '2026-12-29c';
       this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
@@ -634,9 +634,18 @@
         }
       }
       if (lineId == null) return { ok: false, msg: '与相邻站之间尚未铺通' };
-      const cover = this.routes.find(r => !r.closed && r.lineId === lineId && r.fromIdx <= i && r.toIdx >= j);
-      if (cover) { const r = this.addTrain(cover.id); return r.ok ? { ok: true, route: cover, added: true } : r; }
-      return this.createRoute({ lineId, fromIdx: i, toIdx: j, modelId, consist, headway: headway || 480, service: service || 'local' });
+      const main = this._mainRoute(lineId);
+      if (main && main.fromIdx <= i && main.toIdx >= j) {
+        const r = this.addTrain(main.id);
+        return r.ok ? { ok: true, route: main, added: true } : r;
+      }
+      const res = this.openLineStation(lineId, stationName, { modelId, consist, headway, service });
+      if (!res.ok) return res;
+      if (!res.created) {
+        const add = this.addTrain(res.route.id);
+        if (!add.ok) return { ok: true, route: res.route, added: false, msg: res.msg + '，资金不足未增开列车' };
+      }
+      return { ok: true, route: res.route, added: true, msg: res.msg };
     }
     closeRoute(routeId) {
       const r = this.routeById[routeId]; if (!r) return { ok: false };
@@ -659,79 +668,127 @@
       this.recomputeNetwork();
       return { ok: true, msg: '交路已调整为 ' + L.stations[a] + '—' + L.stations[b] };
     }
-    // 待开通新站：已铺通但尚未被任何交路覆盖，且与本线某条交路端点相邻
-    pendingOpenings() {
-      const covered = {};
+    // 本线所有「最大连续已铺通区间段」，返回站序号区间 [{a,b}]：站 a 到站 b 之间每个区间均已铺通
+    _builtRuns(lineId) {
+      const L = LINE[lineId]; if (!L) return [];
+      const runs = []; let cur = null;
+      for (let i = 0; i < L.stations.length - 1; i++) {
+        const sg = this.segs[lineId + ':' + i];
+        const ok = sg && sg.built && !sg.closed && this.stations[sg.a] && this.stations[sg.a].built && this.stations[sg.b] && this.stations[sg.b].built;
+        if (ok) { if (!cur) cur = { a: i, b: i + 1 }; else cur.b = i + 1; }
+        else if (cur) { runs.push(cur); cur = null; }
+      }
+      if (cur) runs.push(cur);
+      return runs;
+    }
+    // 本线主交路：站站停（local）中跨度最大的一条；区间快车/大站快车属于附加运力，不算主线
+    _mainRoute(lineId) {
+      let best = null;
       for (const r of this.routes) {
-        if (r.closed) continue;
-        const L = LINE[r.lineId];
-        for (let i = r.fromIdx; i <= r.toIdx; i++) covered[r.lineId + '|' + L.stations[i]] = 1;
+        if (r.closed || r.lineId !== lineId || r.service !== 'local') continue;
+        const span = r.toIdx - r.fromIdx, bs = best ? best.toIdx - best.fromIdx : -1;
+        if (!best || span > bs || (span === bs && r.trains.length > best.trains.length) ||
+          (span === bs && r.trains.length === best.trains.length && r.createdDay < best.createdDay)) best = r;
       }
-      const map = {};
-      for (const n of this._builtList) {
-        const d = DEF[n]; const lines = d.lines || [];
-        for (const lid of lines) {
-          const L = LINE[lid]; if (!L) continue;
-          const idx = L.stations.indexOf(n); if (idx < 0) continue;
-          if (covered[lid + '|' + n]) continue;
-          const left = idx > 0 && this.segs[lid + ':' + (idx - 1)] && this.segs[lid + ':' + (idx - 1)].built;
-          const right = idx < L.stations.length - 1 && this.segs[lid + ':' + idx] && this.segs[lid + ':' + idx].built;
-          if (!left && !right) continue;
-          for (const r of this.routes) {
-            if (r.closed || r.lineId !== lid) continue;
-            const canLeft = left && r.toIdx === idx - 1, canRight = right && r.fromIdx === idx + 1;
-            if (!canLeft && !canRight) continue;
-            const cand = { station: n, lineId: lid, lineName: L.name, nick: L.nick, color: L.color, routeId: r.id, routeLabel: L.name + ' ' + this.routeName(r), trains: r.trains.length, span: r.toIdx - r.fromIdx };
-            const cur = map[n];
-            if (!cur || cand.trains > cur.trains || (cand.trains === cur.trains && cand.span > cur.span)) map[n] = cand;
+      return best;
+    }
+    // 合并同线首尾相接/重叠的站站停交路为一条连续主交路（不重置在途列车，车辆与收益统计全部保留）
+    // 用于修复「每开通一站就多出一条两站短交路」的旧存档与旧操作
+    _healLocalRoutes(lineId) {
+      const locals = this.routes.filter(r => !r.closed && r.lineId === lineId && r.service === 'local')
+        .sort((a, b) => a.fromIdx - b.fromIdx || a.toIdx - b.toIdx);
+      if (locals.length < 2) return false;
+      const clusters = []; let cur = [];
+      for (const r of locals) {
+        if (!cur.length || r.fromIdx <= cur[cur.length - 1].toIdx + 1) cur.push(r);
+        else { clusters.push(cur); cur = [r]; }
+      }
+      if (cur.length) clusters.push(cur);
+      let changed = false;
+      for (const cl of clusters) {
+        if (cl.length < 2) continue;
+        const a = Math.min(...cl.map(r => r.fromIdx)), b = Math.max(...cl.map(r => r.toIdx));
+        let allBuilt = true;
+        for (let i = a; i < b; i++) { const sg = this.segs[lineId + ':' + i]; if (!sg || !sg.built || sg.closed) { allBuilt = false; break; } }
+        if (!allBuilt) continue;
+        const primary = cl.slice().sort((x, y) => (y.toIdx - y.fromIdx) - (x.toIdx - x.fromIdx) || y.trains.length - x.trains.length || x.createdDay - y.createdDay)[0];
+        primary.fromIdx = a; primary.toIdx = b; this._buildStops(primary);
+        for (const r of cl) {
+          if (r === primary) continue;
+          for (const tid of r.trains) {
+            const t = this.trainById[tid]; if (!t) continue;
+            t.routeId = primary.id;
+            t.cur = Math.max(a, Math.min(b, t.cur));
+            t.toIdx = Math.max(a, Math.min(b, t.toIdx));
+            primary.trains.push(tid);
           }
+          primary.boarded += r.boarded; primary.rev += r.rev;
+          primary.departCount += r.departCount; primary.lateCount += r.lateCount;
+          for (const d of ['1', '-1']) primary.lastDepart[d] = Math.max(primary.lastDepart[d], r.lastDepart[d]);
+          this.routes = this.routes.filter(x => x !== r); delete this.routeById[r.id];
         }
+        changed = true;
       }
-      // 独立新线段：已铺通至少 1 个区间、但本线尚未建立任何交路 → 一键「发车」开通，无需整条线铺完
-      const coveredSeg = {};
-      for (const r of this.routes) if (!r.closed) for (let i = r.fromIdx; i < r.toIdx; i++) coveredSeg[r.lineId + ':' + i] = 1;
+      return changed;
+    }
+    // 一键通车 / 发车：按线路主交路一次性扩展到整段连续已铺通区间，而不是只在相邻两站之间开短交路
+    openLineStation(lineId, stationName, opts) {
+      const L = LINE[lineId]; if (!L) return { ok: false, msg: '线路不存在' };
+      const idx = L.stations.indexOf(stationName);
+      if (idx < 0) return { ok: false, msg: '该站不在本线' };
+      if (!this.stations[stationName] || !this.stations[stationName].built) return { ok: false, msg: '车站尚未铺通' };
+      const runs = this._builtRuns(lineId);
+      const run = runs.find(x => idx >= x.a && idx <= x.b) || runs.find(x => x.b === idx - 1) || runs.find(x => x.a === idx + 1);
+      if (!run) return { ok: false, msg: '相邻区间尚未铺通' };
+      this._healLocalRoutes(lineId);
+      const main = this._mainRoute(lineId);
+      const o = opts || {};
+      const linked = main && main.fromIdx <= run.b + 1 && main.toIdx >= run.a - 1 ? main : null;
+      if (linked) {
+        if (linked.fromIdx <= run.a && linked.toIdx >= run.b) return { ok: true, route: linked, created: false, msg: '本线已通车至 ' + stationName };
+        const a = Math.min(linked.fromIdx, run.a), b = Math.max(linked.toIdx, run.b);
+        for (let i = a; i < b; i++) { const sg = this.segs[lineId + ':' + i]; if (!sg || !sg.built || sg.closed) return { ok: false, msg: '区间尚未铺通' }; }
+        linked.fromIdx = a; linked.toIdx = b; this._buildStops(linked);
+        this._healLocalRoutes(lineId); // 扩展后可能连通另一段独立交路，继续合并为一条主线
+        this.recomputeNetwork();
+        return { ok: true, route: this._mainRoute(lineId) || linked, created: false, msg: '已通车 · ' + L.name + ' 交路延伸至 ' + L.stations[a] + '—' + L.stations[b] };
+      }
+      const service = o.service === 'express' ? 'express' : 'local';
+      const res = this.createRoute({ lineId, fromIdx: run.a, toIdx: run.b, modelId: o.modelId || 'a6', consist: o.consist, headway: o.headway || 480, service });
+      if (res.ok) { res.created = true; res.msg = '已发车 · ' + L.name + ' ' + L.stations[run.a] + '—' + L.stations[run.b]; }
+      return res;
+    }
+    // 待开通新站 / 待发车新线段：按「主线交路 vs 最大连续已铺通段」判断，一次通车新增整段站点
+    pendingOpenings() {
+      const map = {};
       for (const lid in LINE) {
         const L = LINE[lid]; if (!L) continue;
-        let run = null;
-        const flush = () => {
-          if (!run) return;
-          let anchor = run.a, bestW = -1;
-          for (const i of run.stops) { const w = DEF[L.stations[i]].weight || 0; if (w > bestW) { bestW = w; anchor = i; } }
-          const stName = L.stations[anchor];
-          const cand = { station: stName, lineId: lid, lineName: L.name, nick: L.nick, color: L.color,
-            kind: 'newline', fromIdx: run.a, toIdx: run.b, trains: 0, span: run.b - run.a };
-          const cur = map[stName];
-          if (!cur || cur.kind !== 'newline' || cand.span > cur.span) map[stName] = cand;
-          run = null;
-        };
-        for (let i = 0; i < L.stations.length - 1; i++) {
-          const id = lid + ':' + i, sg = this.segs[id];
-          const ok = sg && sg.built && !sg.closed && !coveredSeg[id] && this.stations[sg.a].built && this.stations[sg.b].built;
-          if (ok) {
-            if (!run) run = { a: i, b: i + 1, stops: [i, i + 1] };
-            else { run.b = i + 1; run.stops.push(i + 1); }
-          } else flush();
+        const main = this._mainRoute(lid);
+        for (const run of this._builtRuns(lid)) {
+          if (main && main.fromIdx <= run.a && main.toIdx >= run.b) continue;
+          const linked = main && main.fromIdx <= run.b + 1 && main.toIdx >= run.a - 1 ? main : null;
+          let anchor;
+          if (linked) anchor = linked.toIdx < run.b ? run.b : run.a;
+          else {
+            let bestW = -1; anchor = run.a;
+            for (let i = run.a; i <= run.b; i++) { const w = DEF[L.stations[i]].weight || 0; if (w > bestW) { bestW = w; anchor = i; } }
+          }
+          const cand = {
+            station: L.stations[anchor], lineId: lid, lineName: L.name, nick: L.nick, color: L.color,
+            kind: linked ? 'extend' : 'newline', routeId: linked ? linked.id : null,
+            fromIdx: run.a, toIdx: run.b, trains: linked ? linked.trains.length : 0, span: run.b - run.a,
+            label: L.stations[run.a] + '—' + L.stations[run.b]
+          };
+          const cur = map[cand.station];
+          if (!cur || cand.span > cur.span) map[cand.station] = cand;
         }
-        flush();
       }
       return Object.values(map);
     }
-    // 自动通车：把相邻站并入交路端点（保留在途列车，不重置运行）
+    // 兼容旧入口：把新站并入本线主交路整段（保留在途列车，不重置运行）
     extendRoute(routeId, stationName) {
       const r = this.routeById[routeId]; if (!r || r.closed) return { ok: false, msg: '交路不存在' };
-      const L = LINE[r.lineId]; const idx = L.stations.indexOf(stationName);
-      if (idx < 0) return { ok: false, msg: '该站不在本线' };
-      let a = r.fromIdx, b = r.toIdx;
-      if (idx === a - 1) {
-        const sg = this.segs[r.lineId + ':' + idx]; if (!sg || !sg.built || sg.closed) return { ok: false, msg: '区间尚未铺通' };
-        a = idx;
-      } else if (idx === b + 1) {
-        const sg = this.segs[r.lineId + ':' + b]; if (!sg || !sg.built || sg.closed) return { ok: false, msg: '区间尚未铺通' };
-        b = idx;
-      } else return { ok: false, msg: '新站不与交路端点相邻' };
-      r.fromIdx = a; r.toIdx = b; this._buildStops(r);
-      this.recomputeNetwork();
-      return { ok: true, route: r, msg: '已自动通车 · ' + L.name + ' 交路延伸至 ' + stationName };
+      return this.openLineStation(r.lineId, stationName);
     }
     setRouteHeadway(routeId, sec) {
       const r = this.routeById[routeId]; if (!r) return false;
@@ -1369,7 +1426,6 @@
         const mine = trains.filter(t => t.routeId === r.id).map(t => t.id);
         r.trains = mine.length ? mine : r.trains.filter(id => trainIds[id]);
       }
-
       // ---- 站点 ----
       this.stations = {};
       for (const n in DEF) {
@@ -1408,6 +1464,8 @@
       // 没有任何已铺通区间的存档视为残缺（如空壳 state），抛出以走备份/新档流程
       let _anyBuilt = false; for (const id in this.segs) { if (this.segs[id].built) { _anyBuilt = true; break; } }
       if (!_anyBuilt) throw new Error('存档缺少已建区间');
+      // 合并历史碎片化站站停交路（如「罗湖→国贸」「国贸→老街」两条两站短交路）为一条连续主线
+      for (const lid in LINE) this._healLocalRoutes(lid);
 
       // ---- 任务 / 当日 / 历史 ----
       const done = (s.tasks && Array.isArray(s.tasks.done)) ? s.tasks.done.filter(id => TASK[id]) : [];
