@@ -522,7 +522,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
 
   <div class="toast" id="toast"></div>
 </div>
-<script src="vendor/workbuddy-cloud-sdk.js?v=20261229k"></script>
+<script src="vendor/workbuddy-cloud-sdk.js?v=20261229j"></script>
 <script>
 /* 深圳地铁运营模拟 · 口袋地铁数据（官方线网，生成于 2026-12-28）
  * 线号/别名/标志色/站序来源：深圳市交通运输局、深圳地铁官网、百度百科；坐标仅用于示意。
@@ -615,7 +615,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-29k';
+      this.build = '2026-12-29j';
       this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
       const raw = opts.loadSave === false ? null : this._readStore();
       this._loadInfo = 'none'; this._savedAt = 0;
@@ -3139,16 +3139,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     }
     stopArc[0] = Math.max(0, Math.min(stopArc[0], 0.05)); // 首站对齐线路起点附近
     stopArc[stopArc.length - 1] = Math.max(stopArc[stopArc.length - 1], total - 0.05);
-    // 顶点平滑切线（中心差分），geoPoint 内再在相邻顶点间插值：列车沿折线过弯时朝向连续变化，不在折点处跳角
-    const tan = new Array(pts.length);
-    for (let i = 0; i < pts.length; i++) {
-      let tx, ty;
-      if (i === 0) { tx = pts[1].x - pts[0].x; ty = pts[1].y - pts[0].y; }
-      else if (i === pts.length - 1) { tx = pts[i].x - pts[i - 1].x; ty = pts[i].y - pts[i - 1].y; }
-      else { tx = pts[i + 1].x - pts[i - 1].x; ty = pts[i + 1].y - pts[i - 1].y; }
-      const tl = Math.hypot(tx, ty) || 1; tan[i] = { x: tx / tl, y: ty / tl };
-    }
-    return { pts, cum, total, stopArc, n: pts.length, tan };
+    return { pts, cum, total, stopArc, n: pts.length };
   }
   function buildGeo(id) {
     const L = sim.line(id);
@@ -3176,11 +3167,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     while (lo < hi - 1) { const m = (lo + hi) >> 1; if (gL.cum[m] <= arc) lo = m; else hi = m; }
     const a = gL.pts[lo], b = gL.pts[lo + 1] || a;
     const seg = Math.max(1e-9, gL.cum[lo + 1] - gL.cum[lo]); const t = clamp((arc - gL.cum[lo]) / seg, 0, 1);
-    // 切线在相邻顶点的平滑切线间插值（折线折点处朝向连续，不产生单帧跳角）
-    const ta = gL.tan ? gL.tan[lo] : null, tb = gL.tan ? (gL.tan[lo + 1] || ta) : null;
-    let tx, ty;
-    if (ta) { tx = ta.x + (tb.x - ta.x) * t; ty = ta.y + (tb.y - ta.y) * t; } else { tx = b.x - a.x; ty = b.y - a.y; }
-    const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
+    let tx = b.x - a.x, ty = b.y - a.y; const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
     return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, tx, ty, arc };
   }
   function arcAtStop(gL, p) {
@@ -3218,114 +3205,6 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   function rgba(h, a) { const c = hex2rgb(h); return 'rgba(' + c.join(',') + ',' + a + ')'; }
   function rr(c, x, y, w, h, r) { r = Math.min(r, Math.abs(w) / 2, Math.abs(h) / 2); c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); }
   function railScale() { return clamp(view.scale / 34, 0.62, 1.15); }
-  /* ---- 列车立体（2.5D）与平滑折返几何 ---- */
-  function mixHex(a, b, t) {
-    const A = hex2rgb(a), B = hex2rgb(b); t = clamp(t, 0, 1);
-    return 'rgb(' + Math.round(A[0] + (B[0] - A[0]) * t) + ',' + Math.round(A[1] + (B[1] - A[1]) * t) + ',' + Math.round(A[2] + (B[2] - A[2]) * t) + ')';
-  }
-  // 列车沿行驶方向的停靠偏移（px，车体中心相对站台后移，使车头停在站台处）与分方向侧轨偏移（px）
-  function parkLenPx(capLen) { return 7.6 * clamp(view.scale / 24, 0.85, 1.25) + capLen / 2 - 2; }
-  function railOffsetPx() { return 2.3 * railScale(); }
-  // 弧长定位（支持超出首末端按端点切线直线外推，保证首末站停靠位连续）
-  function geoLerp(gL, arc) {
-    if (arc < 0) { const p = geoPoint(gL, 0); return { x: p.x + p.tx * arc, y: p.y + p.ty * arc, tx: p.tx, ty: p.ty }; }
-    if (arc > gL.total) { const p = geoPoint(gL, gL.total); return { x: p.x + p.tx * (arc - gL.total), y: p.y + p.ty * (arc - gL.total), tx: p.tx, ty: p.ty }; }
-    return geoPoint(gL, arc);
-  }
-  // 某方向在终点站的停靠位姿（屏幕坐标 + 车头朝向）
-  function parkedPose(r, terminal, dir, capLen) {
-    const gL = geoOf(r.lineId);
-    const parkKm = parkLenPx(capLen) / view.scale;
-    const arc = gL.stopArc[terminal] + (dir === 1 ? -parkKm : parkKm);
-    const cp = geoLerp(gL, arc);
-    const offKm = railOffsetPx() / view.scale, side = dir === 1 ? 1 : -1;
-    const p = sxy(cp.x + (-cp.ty) * offKm * side, cp.y + cp.tx * offKm * side);
-    let ang = Math.atan2(cp.ty, cp.tx); if (dir < 0) ang += Math.PI;
-    return { x: p.x, y: p.y, ang: ang };
-  }
-  function shortAngle(d) { while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return d; }
-  const TURN_TABLES = new Map();
-  // 折返轨迹表（相对终点站屏幕坐标的偏移）：到达停靠位 → 站后折返环 → 出发停靠位。
-  // 由「直线段 + 半圆折返环 + 缓和 S 形并线」组成，首尾位置与朝向严格等于停靠位姿（无跳变）；
-  // 时间参数按「平移弧长 + 转角」混合加权：直线段匀速通过、弯道处以稳定角速度缓转，避免转向忽快忽慢。
-  function turnTable(r, terminal, capLen) {
-    const key = r.id + '|' + terminal + '|' + (terminal === r.toIdx ? 1 : 0) + '|' + Math.round(view.scale * 2) + '|' + Math.round(capLen * 10);
-    const hit = TURN_TABLES.get(key); if (hit) return hit;
-    if (TURN_TABLES.size > 90) TURN_TABLES.clear();
-    const gL = geoOf(r.lineId); const atEnd = terminal === r.toIdx;
-    const q0 = geoPoint(gL, gL.stopArc[terminal]); const Qs = sxy(q0.x, q0.y);
-    const A = parkedPose(r, terminal, atEnd ? 1 : -1, capLen);
-    const B = parkedPose(r, terminal, atEnd ? -1 : 1, capLen);
-    const park = parkLenPx(capLen), o = railOffsetPx();
-    // 折返环半径略大于侧轨间距（越小越紧凑、并线越缓），并线水平跨度随车长增加
-    const R = clamp(o + capLen * 0.10, 3.8, 6.2), dS = clamp(6 + capLen * 0.22, 7.2, 12.6);
-    const xc = park + dS, yE = o - 2 * R;
-    const raw = [];
-    const N1 = 10, N2 = 44, N3 = 26;
-    for (let i = 0; i <= N1; i++) { const t = i / N1; raw.push({ x: -park + (xc + park) * t, y: o }); }
-    for (let i = 1; i <= N2; i++) { const th = Math.PI / 2 - Math.PI * i / N2; raw.push({ x: xc + R * Math.cos(th), y: (o - R) + R * Math.sin(th) }); }
-    const kb = clamp(dS * 0.46, 2.6, 6.8);
-    const c1 = { x: xc - kb, y: yE }, c2 = { x: park + kb, y: -o }, e1 = { x: xc, y: yE }, e2 = { x: park, y: -o };
-    for (let i = 1; i <= N3; i++) {
-      const t = i / N3, u = 1 - t;
-      raw.push({
-        x: u * u * u * e1.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * e2.x,
-        y: u * u * u * e1.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * e2.y,
-      });
-    }
-    // 规范起点 (-park, +o) 映射到实际到达位姿 A；规范末端 (+park, -o) 映射到实际出发位姿 B
-    const a0 = { x: -park, y: o };
-    const angS = A.ang;
-    const dAng = shortAngle((B.ang - Math.PI) - angS);
-    const ce = Math.cos(angS + dAng), se = Math.sin(angS + dAng);
-    const cdx = e2.x - a0.x, cdy = e2.y - a0.y;
-    const res = { x: B.x - (A.x + ce * cdx - se * cdy), y: B.y - (A.y + se * cdx + ce * cdy) };
-    const pts = []; let lx = 0, ly = 0, angPrev = angS;
-    for (let i = 0; i < raw.length; i++) {
-      const q = raw[i], u = i / (raw.length - 1);
-      const w = u * u * (3 - 2 * u);
-      const phi = angS + dAng * w, c = Math.cos(phi), s = Math.sin(phi);
-      const rx = q.x - a0.x, ry = q.y - a0.y;
-      const px = A.x + (c * rx - s * ry) + res.x * w - Qs.x;
-      const py = A.y + (s * rx + c * ry) + res.y * w - Qs.y;
-      const ds = i > 0 ? Math.hypot(px - lx, py - ly) : 0;
-      let dth = 0;
-      if (i > 0 && ds > 1e-6) { const ra = Math.atan2(py - ly, px - lx); const da = shortAngle(ra - angPrev); dth = Math.abs(da); angPrev += da; }
-      pts.push({ x: px, y: py, t: 0, a: angPrev, ds: ds, dth: dth });
-      lx = px; ly = py;
-    }
-    // 时间参数化：平移与转角混合加权（平移占 45%、转向占 55% → 直线段接近匀速，转向段角速度平稳）
-    pts[0].a = angS;
-    let L = 0, TH = 0;
-    for (let i = 1; i < pts.length; i++) { L += pts[i].ds; TH += pts[i].dth; }
-    const qMove = 0.45;
-    const wS = qMove / Math.max(1e-6, L), wA = (1 - qMove) / Math.max(1e-6, TH);
-    let acc = 0;
-    for (let i = 1; i < pts.length; i++) { acc += wS * pts[i].ds + wA * pts[i].dth; pts[i].t = acc; }
-    const total = acc || 1;
-    for (let i = 0; i < pts.length; i++) { pts[i].t /= total; delete pts[i].ds; delete pts[i].dth; }
-    // 末端朝向精确对齐出发停靠朝向（按连续角就近修正，避免 ±2π 跳变）
-    pts[pts.length - 1].a = angPrev + shortAngle((angS + dAng + Math.PI) - angPrev);
-    const tb = { pts: pts };
-    TURN_TABLES.set(key, tb);
-    return tb;
-  }
-  // 折返进度缓动：梯形速度曲线（短加速/减速 + 中段匀速），峰值速度仅为平均的 1.22 倍，避免中段转向过快
-  function turnEase(t) {
-    const a = 0.18; if (t <= 0) return 0; if (t >= 1) return 1;
-    if (t < a) return t * t / (2 * a * (1 - a));
-    if (t < 1 - a) return (t - a / 2) / (1 - a);
-    return 1 - ((1 - t) * (1 - t)) / (2 * a * (1 - a));
-  }
-  function turnPose(tb, tt) {
-    const pts = tb.pts; const n = pts.length;
-    const ee = turnEase(clamp(tt || 0, 0, 1));
-    if (ee <= 0) return pts[0]; if (ee >= 1) return pts[n - 1];
-    let lo = 0, hi = n - 1;
-    while (lo < hi - 1) { const m = (lo + hi) >> 1; if (pts[m].t <= ee) lo = m; else hi = m; }
-    const a = pts[lo], b = pts[hi]; const f = (ee - a.t) / Math.max(1e-6, b.t - a.t);
-    return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, a: a.a + (b.a - a.a) * f };
-  }
   // 双轨描边：粗色轨 + 中心白缝，一条路径两层描边，弯折处自然对齐
   function strokeRail(a, b, color, rs, dash, dashOff) {
     ctx.save(); ctx.lineCap = 'round';
@@ -3354,7 +3233,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
 
   /* ---- 视觉列车层：与逻辑仿真解耦，保证任何倍速下都平滑滑动 ---- */
   const VIS = {};
-  if (window.__metro) { window.__metro.vis = VIS; window.__metro.turnTable = turnTable; window.__metro.turnPose = turnPose; }
+  if (window.__metro) window.__metro.vis = VIS;
   function visMul() { return ({ 1: 1, 2: 1.45, 4: 2.0, 8: 2.6 })[sim.speed] || 1; }
   function syncVis(dt) {
     const active = {};
@@ -3373,7 +3252,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
           const frac = count <= 1 ? 0.02 : (Math.floor(k / 2) + 0.55) / Math.ceil(count / 2);
           let p = dir === 1 ? a + frac * span : e - frac * span;
           p = clamp(p, a + 0.001, e - 0.001);
-          arr.push({ p, dir, state: 'run', timer: 0, turnT: 0, turnDur: 2.1, delay: 0.1 + Math.random() * 0.9 });
+          arr.push({ p, dir, state: 'run', timer: 0, turnT: 0, turnDur: 0.7, parkFrom: null, delay: 0.1 + Math.random() * 0.9 });
         }
         b = VIS[r.id] = { key, tr: arr };
       }
@@ -3381,19 +3260,10 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       const m = visMul();
       for (const t of b.tr) {
         if (t.delay > 0) { t.delay -= dt; continue; }
-        if (t.state === 'dwell') {
-          t.timer -= dt;
-          if (t.timer <= 0) {
-            // 到终点站：停稳后进入折返动画；普通站：直接发车
-            const atTerm = (t.dir === 1 && t.p >= r.toIdx - 1e-9) || (t.dir === -1 && t.p <= r.fromIdx + 1e-9);
-            if (atTerm) { t.state = 'turn'; t.turnT = 0; t.turnDur = 2.1 / Math.sqrt(m); }
-            else t.state = 'run';
-          }
-          continue;
-        }
+        if (t.state === 'dwell') { t.timer -= dt; if (t.timer <= 0) { t.parkFrom = Math.round(t.p); t.state = 'run'; } continue; }
         if (t.state === 'turn') {
-          t.turnT = Math.min(1, (t.turnT || 0) + dt / Math.max(0.25, t.turnDur || 2.1));
-          if (t.turnT >= 1) { t.dir = -t.dir; t.turnT = 0; t.state = 'dwell'; t.timer = 0.3 / Math.sqrt(m); }
+          t.turnT = Math.min(1, (t.turnT || 0) + dt / Math.max(0.18, t.turnDur || 0.7));
+          if (t.turnT >= 1) { t.dir = -t.dir; t.turnT = 0; t.state = 'dwell'; t.timer = 0.26 / Math.sqrt(m); }
           continue;
         }
         const target = t.dir === 1 ? Math.min(e, Math.floor(t.p + 1e-6) + 1) : Math.max(a, Math.ceil(t.p - 1e-6) - 1);
@@ -3403,8 +3273,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
         const np = t.p + t.dir * (dt / visSec);
         if ((t.dir === 1 && np >= target) || (t.dir === -1 && np <= target)) {
           t.p = target;
-          // 到终点先停稳（dwell），停稳后再进入折返动画（由 dwell 分支判断终点）
-          if ((t.dir === 1 && target >= e) || (t.dir === -1 && target <= a)) { t.state = 'dwell'; t.timer = 0.42 / Math.sqrt(m); }
+          if ((t.dir === 1 && target >= e) || (t.dir === -1 && target <= a)) { t.state = 'turn'; t.turnT = 0; t.turnDur = 0.9 / Math.sqrt(m); }
           else if (r._stopSet && r._stopSet.has(target)) { t.state = 'dwell'; t.timer = 0.3 / Math.sqrt(m); }
         } else t.p = np;
       }
@@ -3412,25 +3281,28 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     for (const id in VIS) { if (!active[id]) delete VIS[id]; }
   }
 
-  // 车体顶面路径：尾部小圆角、车头弹头流线
-  function trainBodyPath(len, h) {
-    const r = h / 2, x0 = -len / 2, x1 = len / 2, tailR = r * 0.95, nose = r * 1.65;
-    const body = new Path2D();
-    body.moveTo(x0 + tailR, -r); body.lineTo(x1 - nose, -r);
-    body.bezierCurveTo(x1 - nose * 0.32, -r, x1, -r * 0.62, x1, 0);
-    body.bezierCurveTo(x1, r * 0.62, x1 - nose * 0.32, r, x1 - nose, r);
-    body.lineTo(x0 + tailR, r);
-    body.bezierCurveTo(x0 + tailR * 0.3, r, x0, r * 0.55, x0, 0);
-    body.bezierCurveTo(x0, -r * 0.55, x0 + tailR * 0.3, -r, x0 + tailR, -r);
-    body.closePath();
-    return body;
+  // 终点折返几何：P0 旧轨停靠位 → P1 站后回转 → P2 新轨停靠位（二次贝塞尔，切线自然掉头）
+  function turnGeom(r, terminal, len) {
+    const gL = geoOf(r.lineId); const rs = railScale();
+    const atEnd = terminal === r.toIdx;
+    const pT = geoPoint(gL, gL.stopArc[terminal]);
+    const Q = sxy(pT.x, pT.y);
+    // 端点处轨道切线：终点沿切线向外，起点逆切线向外
+    let dx = pT.tx, dy = pT.ty; if (!atEnd) { dx = -dx; dy = -dy; }
+    const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
+    const nx = -dy, ny = dx, off = 2.3 * rs;
+    const maxPark = 7.6 * clamp(view.scale / 24, 0.85, 1.25) + len / 2 - 2;
+    const p0 = { x: Q.x - dx * maxPark + nx * off, y: Q.y - dy * maxPark + ny * off };
+    const p2 = { x: Q.x + dx * maxPark - nx * off, y: Q.y + dy * maxPark - ny * off };
+    const bulge = 11 * rs + len * 0.28;
+    const p1 = { x: p2.x + dx * bulge, y: p2.y + dy * bulge };
+    return { p0, p1, p2 };
   }
 
-  // 立体列车（2.5D 斜俯视）：顶面精细涂装 + 沿固定屏幕方向挤出的车体厚度（线路色裙边 + 冷灰侧壁）+ 地面柔影。
-  // ang 为车体屏幕朝向：挤出与投影偏移在局部坐标中反向旋转，保证观察视角不随车头转动。
-  function drawTrainBody(len, h, color, ang) {
+  // 矢量列车：白底渐变车体 + 弹头车鼻 + 深色窗带 + 线路色腰带 + 头尾灯
+  function drawTrainBody(len, h, color) {
     const r = h / 2, x0 = -len / 2, x1 = len / 2;
-    // 远景（低倍率、多列车）用轻量平面画法，避免整网数百列车时逐车多层填充
+    // 远景（低倍率、多列车）用轻量画法，避免整网数百列车时逐车建渐变卡顿
     if (h < 6.8) {
       ctx.save(); ctx.translate(0.5, r * 0.4); ctx.fillStyle = 'rgba(20, 36, 60, .16)'; rr(ctx, x0 + 0.6, -r, len, h, r); ctx.fill(); ctx.restore();
       rr(ctx, x0, -r, len, h, r); ctx.fillStyle = '#ffffff'; ctx.fill(); ctx.lineWidth = 0.9; ctx.strokeStyle = '#364b63'; ctx.stroke();
@@ -3440,52 +3312,35 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       ctx.restore();
       return;
     }
-    const zf = clamp(h / 7.8, 0.78, 1.25);
-    const a = ang || 0; const ca = Math.cos(-a), sa = Math.sin(-a);
-    const toLocal = (sx, sy) => ({ x: sx * ca - sy * sa, y: sx * sa + sy * ca });
-    const body = trainBodyPath(len, h);
-    // 固定屏幕空间的挤出向量（向左上抬起）与投影偏移（向右下）
-    const ext = toLocal(-1.0 * zf, -4.0 * zf);
-    const shd = toLocal(1.0 * zf, 1.6 * zf + 0.4);
-    // 1) 地面柔影
-    ctx.save(); ctx.translate(shd.x, shd.y); ctx.fillStyle = 'rgba(16, 32, 56, .28)'; rr(ctx, x0 + 0.3, -r + 0.9, len, h, r); ctx.fill(); ctx.restore();
-    // 2) 侧壁厚度：从底到顶逐层叠绘（底面轮廓在下、顶面在上 → 自然露出右下侧壁）
-    const layers = Math.max(7, Math.round(Math.abs(4.0 * zf) * 1.8));
-    for (let i = 0; i < layers; i++) {
-      const f = i / (layers - 1);
-      ctx.save(); ctx.translate(ext.x * f, ext.y * f);
-      if (f < 0.15) ctx.fillStyle = '#22384f';                                              // 车底暗边（转向架阴影）
-      else if (f < 0.50) ctx.fillStyle = mixHex(mixHex(color, '#10263c', 0.45), mixHex(color, '#1f3c55', 0.12), (f - 0.15) / 0.35); // 线路色裙边
-      else if (f < 0.88) ctx.fillStyle = mixHex('#8ea3ba', '#d3e0ee', (f - 0.50) / 0.38);   // 车体白面侧壁（阴影→受光）
-      else ctx.fillStyle = mixHex('#d3e0ee', '#f4f8fc', (f - 0.88) / 0.12);
-      ctx.fill(body);
-      ctx.restore();
-    }
-    // 底面轮廓线：让车底与轨道贴合更实
-    ctx.save(); ctx.lineWidth = 1.05; ctx.strokeStyle = 'rgba(14, 32, 52, .62)'; ctx.stroke(body); ctx.restore();
-    // 3) 顶面（精细涂装）：平移到挤出后的顶面位置
-    ctx.save(); ctx.translate(ext.x, ext.y);
+    // 投影
+    ctx.save(); ctx.translate(0.6, r * 0.46); ctx.fillStyle = 'rgba(20, 36, 60, .20)'; rr(ctx, x0 + 0.8, -r, len, h, r); ctx.fill(); ctx.restore();
+    // 车体路径：尾部小圆角、车头弹头流线
+    const tailR = r * 0.95, nose = r * 1.65;
+    const body = new Path2D();
+    body.moveTo(x0 + tailR, -r); body.lineTo(x1 - nose, -r);
+    body.bezierCurveTo(x1 - nose * 0.32, -r, x1, -r * 0.62, x1, 0);
+    body.bezierCurveTo(x1, r * 0.62, x1 - nose * 0.32, r, x1 - nose, r);
+    body.lineTo(x0 + tailR, r);
+    body.bezierCurveTo(x0 + tailR * 0.3, r, x0, r * 0.55, x0, 0);
+    body.bezierCurveTo(x0, -r * 0.55, x0 + tailR * 0.3, -r, x0 + tailR, -r);
+    body.closePath();
     const grad = ctx.createLinearGradient(0, -r, 0, r);
-    grad.addColorStop(0, '#ffffff'); grad.addColorStop(0.55, '#fdfeff'); grad.addColorStop(1, '#e9f0f8');
+    grad.addColorStop(0, '#ffffff'); grad.addColorStop(0.55, '#fdfeff'); grad.addColorStop(1, '#e7eef6');
     ctx.fillStyle = grad; ctx.fill(body);
     ctx.lineWidth = 1.0; ctx.strokeStyle = '#3a4f66'; ctx.stroke(body);
-    // 车体内部：腰带 / 窗带 / 车顶面板与空调
+    // 车体内部：腰带 / 窗带 / 车顶空调
     ctx.save(); ctx.clip(body);
     ctx.fillStyle = color; ctx.globalAlpha = 0.95; ctx.fillRect(x0, r - h * 0.30, len, h * 0.30); ctx.globalAlpha = 1;
-    ctx.fillStyle = 'rgba(255,255,255,.34)'; ctx.fillRect(x0, r - h * 0.30, len, 0.5);
+    ctx.fillStyle = 'rgba(255,255,255,.32)'; ctx.fillRect(x0, r - h * 0.30, len, 0.5);
     const bx0 = x0 + Math.max(2.0, len * 0.08), bx1 = x1 - Math.max(3.0, len * 0.21);
     const by = -r * 0.52, bh = Math.max(1.8, h * 0.30);
     rr(ctx, bx0, by, Math.max(2.2, bx1 - bx0), bh, Math.min(1.1, bh / 2)); ctx.fillStyle = '#31506b'; ctx.fill();
     const n = Math.max(2, Math.round((bx1 - bx0) / 2.7));
     ctx.fillStyle = 'rgba(228, 241, 252, .92)';
     for (let k = 1; k < n; k++) { const wx = bx0 + (bx1 - bx0) * k / n; ctx.fillRect(wx - 0.28, by + 0.3, 0.56, bh - 0.6); }
-    // 车顶浅色面板与空调机组
-    rr(ctx, x0 + len * 0.22, -r + 0.35, len * 0.34, Math.max(1.1, h * 0.14), 0.4); ctx.fillStyle = 'rgba(188, 204, 220, .55)'; ctx.fill();
-    ctx.fillStyle = 'rgba(84, 110, 138, .5)';
-    for (let k = 0; k < 2; k++) { rr(ctx, x0 + len * (0.28 + k * 0.2), -r + 0.55, len * 0.09, Math.max(0.8, h * 0.09), 0.4); ctx.fill(); }
+    ctx.fillStyle = 'rgba(188, 204, 220, .55)'; rr(ctx, x0 + len * 0.22, -r + 0.35, len * 0.32, 0.8, 0.4); ctx.fill();
     ctx.restore();
     // 车头风挡
-    const nose = r * 1.65;
     ctx.fillStyle = '#24415b';
     ctx.beginPath(); ctx.moveTo(x1 - nose * 0.92, -r * 0.42);
     ctx.quadraticCurveTo(x1 - nose * 0.34, -r * 0.36, x1 - nose * 0.16, -0.1);
@@ -3494,9 +3349,6 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     // 头灯 / 尾灯
     ctx.beginPath(); ctx.arc(x1 - nose * 0.22, 0.5, Math.max(0.7, r * 0.19), 0, Math.PI * 2); ctx.fillStyle = '#fff4c2'; ctx.fill();
     ctx.beginPath(); ctx.arc(x0 + 1.15, 0, Math.max(0.55, r * 0.14), 0, Math.PI * 2); ctx.fillStyle = '#e25b5b'; ctx.fill();
-    ctx.restore();
-    // 4) 顶面高光描边
-    ctx.save(); ctx.translate(ext.x, ext.y); ctx.lineWidth = 0.65; ctx.strokeStyle = 'rgba(255,255,255,.72)'; ctx.stroke(body); ctx.restore();
   }
 
   function drawTrains() {
@@ -3507,51 +3359,62 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       const L = sim.line(r.lineId); const b = VIS[rid];
       if (!b.tr.length) continue;
       const model = sim.model(r.modelId); const cars = r.consist === 'long' && model.longOk ? 8 : model.cars;
-      const zf = clamp(view.scale / 40, 0.64, 1.16);
-      const capLen = (15.2 + (cars - 6) * 3.2) * zf;
-      const capH = 8.0 * clamp(zf, 0.86, 1.12);
-      const offKm = railOffsetPx() / view.scale;
-      const parkKm = parkLenPx(capLen) / view.scale;
-      // 折返线示意（细虚线小环，沿新折返轨迹绘制）
-      if (view.scale >= 10) {
-        ctx.save(); ctx.lineCap = 'round'; ctx.setLineDash([2.4, 2.8]); ctx.lineWidth = 1.25; ctx.strokeStyle = 'rgba(82, 106, 134, .42)';
-        const gL0 = geoOf(r.lineId);
-        for (const terminal of [r.fromIdx, r.toIdx]) {
-          const tb = turnTable(r, terminal, capLen);
-          const gp = geoPoint(gL0, gL0.stopArc[terminal]); const q = sxy(gp.x, gp.y);
-          const pts = tb.pts; ctx.beginPath(); ctx.moveTo(q.x + pts[0].x, q.y + pts[0].y);
-          for (let i = 1; i < pts.length; i++) ctx.lineTo(q.x + pts[i].x, q.y + pts[i].y);
-          ctx.stroke();
-        }
-        ctx.restore();
+      const zf = clamp(view.scale / 46, 0.6, 1.08);
+      const capLen = (14.4 + (cars - 6) * 3.1) * zf;
+      const capH = 7.6 * clamp(zf, 0.88, 1.1);
+      const rs = railScale(); const off = 2.3 * rs;
+      // 折返线示意（细虚线小环）
+      ctx.save(); ctx.lineCap = 'round'; ctx.setLineDash([2.4, 2.8]); ctx.lineWidth = 1.3; ctx.strokeStyle = 'rgba(82, 106, 134, .46)';
+      for (const terminal of [r.fromIdx, r.toIdx]) {
+        const g = turnGeom(r, terminal, capLen);
+        ctx.beginPath(); ctx.moveTo(g.p0.x, g.p0.y); ctx.quadraticCurveTo(g.p1.x, g.p1.y, g.p2.x, g.p2.y); ctx.stroke();
       }
+      ctx.restore();
       for (const t of b.tr) {
         const p = clamp(t.p, r.fromIdx, r.toIdx);
-        // 折返动画：沿连续折返曲线平滑掉头（首尾位姿与停靠完全衔接，环内减速，转向更柔和）
+        // 折返动画：沿贝塞尔曲线平滑掉头
         if (t.state === 'turn') {
           const terminal = t.dir === 1 ? r.toIdx : r.fromIdx;
-          const tb = turnTable(r, terminal, capLen);
-          const gL = geoOf(r.lineId); const gp = geoPoint(gL, gL.stopArc[terminal]); const q = sxy(gp.x, gp.y);
-          const pose = turnPose(tb, t.turnT || 0);
-          const bx = q.x + pose.x, by = q.y + pose.y;
+          const g = turnGeom(r, terminal, capLen);
+          const u0 = clamp(t.turnT || 0, 0, 1); const u = u0 * u0 * (3 - 2 * u0); const v = 1 - u;
+          const bx = v * v * g.p0.x + 2 * v * u * g.p1.x + u * u * g.p2.x;
+          const by = v * v * g.p0.y + 2 * v * u * g.p1.y + u * u * g.p2.y;
+          const tx = 2 * v * (g.p1.x - g.p0.x) + 2 * u * (g.p2.x - g.p1.x);
+          const ty = 2 * v * (g.p1.y - g.p0.y) + 2 * u * (g.p2.y - g.p1.y);
+          let hang = Math.atan2(ty, tx);
+          if (Math.abs(tx) + Math.abs(ty) < 1e-4) hang = Math.atan2(g.p2.y - g.p1.y, g.p2.x - g.p1.x);
           if (bx < -40 || bx > W + 40 || by < -40 || by > H + 40) continue;
-          ctx.save(); ctx.translate(bx, by); ctx.rotate(pose.a);
-          drawTrainBody(capLen, capH, L.color, pose.a);
+          ctx.save(); ctx.translate(bx, by); ctx.rotate(hang);
+          drawTrainBody(capLen, capH, L.color);
           ctx.restore();
           continue;
         }
-        // 沿真实线形曲线定位：车体中心 = 行驶位置沿行驶方向后移 parkPx，并按行驶方向走对应一侧轨道；
-        // 运行与停靠共用同一公式（停靠位=该公式在站点的取值），因此到站、发车、折返全程无位置/朝向跳变
+        // 沿真实线形曲线定位：回退像素换算为弧长，取回退点处的切线方向
         const gL2 = geoOf(r.lineId);
         const baseArc = arcAtStop(gL2, p);
-        const centerArc = baseArc + (t.dir === 1 ? -parkKm : parkKm);
-        const cp = geoLerp(gL2, centerArc);
-        const side = t.dir === 1 ? 1 : -1;
-        const sC = sxy(cp.x + (-cp.ty) * offKm * side, cp.y + cp.tx * offKm * side);
-        if (sC.x < -40 || sC.x > W + 40 || sC.y < -40 || sC.y > H + 40) continue;
+        const q0 = geoPoint(gL2, baseArc); const qS = sxy(q0.x, q0.y);
+        if (qS.x < -40 || qS.x > W + 40 || qS.y < -40 || qS.y > H + 40) continue;
+        const atStation = Math.abs(p - Math.round(p)) < 0.003;
+        const maxPark = 7.6 * clamp(view.scale / 24, 0.85, 1.25) + capLen / 2 - 2;
+        let backPx = 0;
+        if (t.state === 'dwell') backPx = maxPark;
+        else {
+          const nxt = t.dir === 1 ? Math.min(r.toIdx, Math.floor(p + 1e-6) + 1) : Math.max(r.fromIdx, Math.ceil(p - 1e-6) - 1);
+          const isStop = nxt === r.fromIdx || nxt === r.toIdx || (r._stopSet && r._stopSet.has(nxt));
+          if (isStop) {
+            const remaining = Math.abs(arcAtStop(gL2, nxt) - baseArc) * view.scale;
+            backPx = Math.max(0, clamp(maxPark - remaining, 0, maxPark));
+            if (remaining > maxPark) t.parkFrom = null;
+          } else t.parkFrom = null;
+        }
+        const backKm = backPx / view.scale;
+        const centerArc = baseArc - (t.dir === 1 ? backKm : -backKm);
+        const cp = geoPoint(gL2, centerArc);
+        const offKm = off / view.scale;
+        const sC = sxy(cp.x + (-cp.ty) * offKm, cp.y + cp.tx * offKm);
         let ang = Math.atan2(cp.ty, cp.tx); if (t.dir < 0) ang += Math.PI;
         ctx.save(); ctx.translate(sC.x, sC.y); ctx.rotate(ang);
-        drawTrainBody(capLen, capH, L.color, ang);
+        drawTrainBody(capLen, capH, L.color);
         ctx.restore();
       }
     }
