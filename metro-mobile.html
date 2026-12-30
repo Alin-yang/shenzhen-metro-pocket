@@ -1010,7 +1010,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-30j';
+      this.build = '2026-12-30k';
       this.cityId = (D.CITY && D.CITY.id) || 'sz';
       this.cityName = (D.CITY && D.CITY.name) || '深圳';
       this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
@@ -7790,17 +7790,20 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       '.dv-traincard .acts{display:flex;gap:8px;justify-content:flex-end}',
       '#dvRoot{position:fixed;inset:0;z-index:80;background:#05070a;overflow:hidden;user-select:none;-webkit-user-select:none;touch-action:none}',
       '#dvCanvas{position:absolute;inset:0;width:100%;height:100%;display:block}',
-      '.dv-top{position:absolute;left:0;right:0;top:0;padding:10px 12px calc(10px + env(safe-area-inset-top,0px));display:flex;gap:8px;align-items:flex-start;pointer-events:none;background:linear-gradient(180deg,rgba(4,10,18,.72),rgba(4,10,18,0))}',
+      '.dv-top{position:absolute;left:0;right:0;top:0;padding:10px 12px calc(10px + env(safe-area-inset-top,0px));display:flex;gap:6px;align-items:flex-start;pointer-events:none;background:linear-gradient(180deg,rgba(4,10,18,.72),rgba(4,10,18,0))}',
       '.dv-top>*{pointer-events:auto}',
-      '.dv-line{display:flex;align-items:center;gap:6px;background:rgba(10,18,28,.72);color:#fff;border-radius:11px;padding:6px 10px;font-size:12px;font-weight:700;white-space:nowrap}',
+      '.dv-line{display:flex;align-items:center;gap:6px;flex:0 1 auto;min-width:0;overflow:hidden;background:rgba(10,18,28,.72);color:#fff;border-radius:11px;padding:6px 10px;font-size:12px;font-weight:700;white-space:nowrap}',
       '.dv-line i{width:10px;height:10px;border-radius:50%;display:block}',
       '.dv-line span{opacity:.7;font-weight:500}',
       '.dv-next{flex:1;min-width:0;background:rgba(10,18,28,.72);color:#fff;border-radius:11px;padding:5px 10px;text-align:center}',
       '.dv-next small{display:block;font-size:10px;letter-spacing:1px;opacity:.65}',
-      '.dv-next b{display:block;font-size:16px;line-height:1.25}',
-      '.dv-next span{display:block;font-size:11px;color:#9fe3bd;font-variant-numeric:tabular-nums}',
+      '.dv-next b{display:block;font-size:16px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+      '.dv-next span{display:block;font-size:11px;color:#9fe3bd;font-variant-numeric:tabular-nums;white-space:nowrap}',
       '.dv-exit{border:none;border-radius:11px;padding:8px 10px;background:rgba(10,18,28,.72);color:#fff;font-size:11px;font-weight:700;white-space:nowrap}',
-      '.dv-view{border:none;border-radius:11px;padding:8px 9px;background:rgba(10,18,28,.72);color:#9fe3bd;font-size:11px;font-weight:700;white-space:nowrap}',
+      '.dv-view{border:none;border-radius:11px;padding:8px 8px;background:rgba(10,18,28,.72);color:#9fe3bd;font-size:11px;font-weight:700;white-space:nowrap;flex:0 0 auto}',
+      '@media (max-width:430px){.dv-line span{display:none}}',
+      '.dv-snd{padding:6px 7px;font-size:14px;line-height:1.1;min-width:30px}',
+      '.dv-snd[data-on="0"]{color:#ff9a86;opacity:.8}',
       '.dv-msg{position:absolute;left:50%;top:96px;transform:translateX(-50%);max-width:86%;text-align:center;padding:7px 14px;border-radius:12px;background:rgba(8,16,26,.82);color:#eaf3fb;font-size:13px;font-weight:700;opacity:0;transition:opacity .2s;pointer-events:none;white-space:nowrap}',
       '.dv-msg.show{opacity:1}',
       '.dv-msg.warn{background:rgba(140,32,24,.88);color:#ffe9e5}',
@@ -7943,21 +7946,35 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     var o = { tex: tex, alphaTest: 0 }; live[key] = o; return o;
   }
 
-  var VS = 'attribute vec3 aPos; attribute vec3 aNrm; attribute vec4 aCol; attribute vec2 aUV; uniform mat4 uMVP; varying vec3 vP; varying vec3 vN; varying vec4 vC; varying vec2 vU;' +
-    'void main(){ vP=aPos; vN=aNrm; vC=aCol; vU=aUV; gl_Position=uMVP*vec4(aPos,1.0); }';
-  var FS = 'precision mediump float; varying vec3 vP; varying vec3 vN; varying vec4 vC; varying vec2 vU;' +
+  var VS = 'attribute vec3 aPos; attribute vec3 aNrm; attribute vec4 aCol; attribute vec2 aUV; attribute vec2 aMat; uniform mat4 uMVP; uniform mat4 uMV;' +
+    'varying vec3 vP; varying vec3 vN; varying vec4 vC; varying vec2 vU; varying vec2 vM;' +
+    'void main(){ vec4 vp = uMV*vec4(aPos,1.0); vP = vp.xyz; vN = mat3(uMV[0].xyz, uMV[1].xyz, uMV[2].xyz)*aNrm; vC=aCol; vU=aUV; vM=aMat; gl_Position=uMVP*vec4(aPos,1.0); }';
+  var FS = 'precision mediump float; varying vec3 vP; varying vec3 vN; varying vec4 vC; varying vec2 vU; varying vec2 vM;' +
     'uniform sampler2D uTex; uniform float uUseTex; uniform float uAlphaTest; uniform vec3 uFog; uniform float uFogK; uniform float uFogMax;' +
     'uniform vec3 uAmb; uniform vec3 uSunDir; uniform vec3 uSunCol; uniform vec3 uHeadPos; uniform vec3 uHeadDir; uniform vec3 uHeadCol; uniform float uHeadRange; uniform vec3 uFill;' +
+    'uniform vec3 uSky; uniform vec3 uUpV; uniform float uExpo; uniform float uWet;' +
     'void main(){ vec4 c = uUseTex>0.5 ? texture2D(uTex,vU)*vC : vC; if(uAlphaTest>0.5 && c.a<0.42) discard;' +
-    ' float em = step(dot(vN,vN), 0.3); vec3 N = normalize(vN + vec3(0.0,0.001,0.0));' +
-    ' vec3 lit = uAmb + uFill;' +
-    ' if(em < 0.5){ lit += uSunCol * max(dot(N, uSunDir), 0.0);' +
+    ' if(uUseTex>0.5){ float gr = fract(sin(dot(floor(vU*vec2(180.0,120.0)), vec2(12.9898,78.233)))*43758.5453); c.rgb *= 0.94 + 0.10*gr; }' +
+    ' float em = step(dot(vN,vN), 0.3); vec3 N = normalize(vN + vec3(0.0,0.001,0.0)); vec3 V = normalize(-vP);' +
+    ' vec3 lit = uAmb + uFill; vec3 spec = vec3(0.0);' +
+    ' if(em < 0.5){' +
+    '  float sp = max(vM.x, 0.0), gl = max(vM.y, 1.0);' +
+    '  float hy = dot(N, uUpV)*0.5 + 0.5; lit += uSky*0.24*hy;' +
+    '  float ndl = max(dot(N, uSunDir), 0.0); lit += uSunCol*ndl;' +
+    '  float sunL = dot(uSunCol, vec3(0.3333));' +
+    '  vec3 H1 = normalize(uSunDir + V); float s1 = pow(max(dot(N,H1),0.0), gl)*sp*sunL;' +
     '  vec3 Lv = uHeadPos - vP; float ld = length(Lv); vec3 L = Lv / max(ld, 0.001);' +
     '  float cone = smoothstep(0.78, 0.96, dot(-L, uHeadDir)); float att = max(0.0, 1.0 - ld/max(uHeadRange,1.0)) / (1.0 + 0.00055*ld*ld);' +
-    '  lit += uHeadCol * cone * att * max(dot(N, L), 0.0); }' +
-    ' c.rgb *= mix(min(lit, vec3(1.28)), vec3(1.0), em);' +
+    '  float hk = cone*att; lit += uHeadCol*hk*max(dot(N,L),0.0);' +
+    '  vec3 H2 = normalize(L + V); float s2 = pow(max(dot(N,H2),0.0), gl)*sp*hk*dot(uHeadCol, vec3(0.3333));' +
+    '  float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 4.0)*sp;' +
+    '  spec = uSky*fres*0.55 + uHeadCol*s2*0.95 + vec3(1.0,0.95,0.86)*s1*0.35 + uSky*fres*uWet*0.85;' +
+    '  float wet = uWet*smoothstep(0.6, 1.0, dot(N, uUpV)); lit *= mix(1.0, 0.84, wet);' +
+    '  float vg = 1.0 - 0.14*smoothstep(0.25, 1.0, length(vP)/90.0); lit *= vg;' +
+    '  c.rgb = c.rgb*min(lit, vec3(1.30)) + spec;' +
+    ' }' +
     ' float dist = length(vP); float f = clamp(1.0 - exp(-dist*uFogK), 0.0, 1.0)*uFogMax;' +
-    ' gl_FragColor = vec4(mix(c.rgb, uFog, f), c.a); }';
+    ' gl_FragColor = vec4(mix(c.rgb*uExpo, uFog, f), c.a); }';
   function compile(gl, type, src) { var sh = gl.createShader(type); gl.shaderSource(sh, src); gl.compileShader(sh); if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error('shader: ' + gl.getShaderInfoLog(sh)); return sh; }
   function createGL(canvas) {
     var gl = canvas.getContext('webgl', { antialias: true, alpha: false, powerPreference: 'high-performance' }) || canvas.getContext('experimental-webgl');
@@ -7968,8 +7985,8 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     gl.linkProgram(prog);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(prog));
     var loc = {};
-    ['aPos', 'aNrm', 'aCol', 'aUV'].forEach(function (nm) { loc[nm] = gl.getAttribLocation(prog, nm); });
-    ['uMVP', 'uTex', 'uUseTex', 'uAlphaTest', 'uFog', 'uFogK', 'uFogMax', 'uAmb', 'uSunDir', 'uSunCol', 'uHeadPos', 'uHeadDir', 'uHeadCol', 'uHeadRange', 'uFill'].forEach(function (nm) { loc[nm] = gl.getUniformLocation(prog, nm); });
+    ['aPos', 'aNrm', 'aCol', 'aUV', 'aMat'].forEach(function (nm) { loc[nm] = gl.getAttribLocation(prog, nm); });
+    ['uMVP', 'uTex', 'uUseTex', 'uAlphaTest', 'uFog', 'uFogK', 'uFogMax', 'uAmb', 'uSunDir', 'uSunCol', 'uHeadPos', 'uHeadDir', 'uHeadCol', 'uHeadRange', 'uFill', 'uMV', 'uSky', 'uUpV', 'uExpo', 'uWet'].forEach(function (nm) { loc[nm] = gl.getUniformLocation(prog, nm); });
     var buf = gl.createBuffer();
     var white = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, white); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -8021,7 +8038,8 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       stopState: 'run', stopErr: null, stopScore: null, stopGrade: null, stationDone: false,
       overspeedT: 0, overspeedWarned: false, emergActive: false, emergUse: 0, stops: [], sessionScore: null,
       terminalReached: false, resultOpen: false, msgT: 0, time: 0,
-      startRoom: darken(o), view: 'cab', _tx: null, _pax: null, _scrLast: 0, _dbg: null
+      startRoom: darken(o), view: 'cab', _tx: null, _pax: null, _scrLast: 0, _dbg: null,
+      accel: 0, doorAnim: 0, cam: null, chunks: null, _cx: null, _stopM: null, _bufT: null, _bufW: null, _bufA: null, _clackD: 0, _ms: null
     };
     st.arcCur = st.arc0;
     return st;
@@ -8047,6 +8065,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
         '<div class="dv-line"><i style="background:' + st.lineColor + '"></i><b>' + esc(st.lineName) + '</b><span>' + esc(st.lineNick || st.cityName) + '</span></div>' +
         '<div class="dv-next"><small>下一站 NEXT</small><b id="dvNext">—</b><span id="dvDist">—</span></div>' +
         '<button class="dv-view" id="dvView">视角·司机室</button>' +
+      '<button class="dv-view dv-snd" id="dvSnd" title="音效开关">🔊</button>' +
       '<button class="dv-exit" id="dvExit">返回地图</button>' +
       '</div>' +
       '<div class="dv-msg" id="dvMsg"></div>' +
@@ -8068,13 +8087,14 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       next: root.querySelector('#dvNext'), dist: root.querySelector('#dvDist'), speed: root.querySelector('#dvSpeed'), limit: root.querySelector('#dvLimit'),
       mode: root.querySelector('#dvMode'), msg: root.querySelector('#dvMsg'), grade: root.querySelector('#dvGrade'), door: root.querySelector('#dvDoor'),
       power: root.querySelector('#dvPower'), brake: root.querySelector('#dvBrake'), emerg: root.querySelector('#dvEmer'), result: root.querySelector('#dvResult'),
-      view: root.querySelector('#dvView')
+      view: root.querySelector('#dvView'), snd: root.querySelector('#dvSnd')
     };
     st.G = createGL(st.canvas);
     if (!st.G) { root.remove(); return { ok: false, msg: '当前设备不支持 WebGL，驾驶模式无法启动' }; }
     live = {};
     S = st;
     bindControls(st);
+    try { audInit(st); if (st.els.snd) { st.els.snd.textContent = AUD.on ? '🔊' : '🔇'; st.els.snd.dataset.on = AUD.on ? '1' : '0'; } } catch (e) {}
 
     // 初始 HUD
     st.els.next.textContent = line.stations[st.nextStop] || '终点';
@@ -8084,8 +8104,15 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     st.raf = requestAnimationFrame(function tick(now) {
       if (S !== st) return;
       var dt = Math.min(0.05, Math.max(0, (now - st.last) / 1000)); st.last = now;
+      var _p0 = performance.now(), _pv = st.v;
       stepSim(st, dt);
+      if (dt > 0.0006) { var _ac = (st.v - _pv) / dt; if (_ac > 3) _ac = 3; else if (_ac < -3) _ac = -3; st.accel += (_ac - st.accel) * 0.22; }
+      var _dT = st.doorOpen ? 1 : 0; st.doorAnim += (_dT - st.doorAnim) * (1 - Math.exp(-dt / 0.32));
+      var _p1 = performance.now();
       renderScene(st, dt);
+      var _p2 = performance.now();
+      var ms = st._ms || (st._ms = { sim: 0, build: 0, draw: 0, frame: 0, n: 0 });
+      ms.sim = ms.sim * 0.9 + (_p1 - _p0) * 0.1; ms.frame = ms.frame * 0.9 + (_p2 - _p0) * 0.1; ms.n++;
       st.raf = requestAnimationFrame(tick);
     });
     syncGlSize(st);
@@ -8113,6 +8140,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     st.els.door.addEventListener('click', function () { toggleDoor(st); });
     root.querySelector('#dvExit').addEventListener('click', function () { requestExit(st); });
     if (st.els.view) st.els.view.addEventListener('click', function () { cycleView(st); });
+    if (st.els.snd) st.els.snd.addEventListener('click', function () { audSet(st, !AUD.on); });
     st.onKey = function (e) {
       if (!S || S !== st || !st.active) return;
       var k = e.code;
@@ -8147,14 +8175,14 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
       var rem = stationDist(st, st.nextStop) - st.s;
       if (Math.abs(rem) > 2.2) { setMsg(st, '未对准停车标（偏差 ' + Math.abs(rem).toFixed(1) + ' m）', 'warn', 1600); return; }
       st.stopErr = -rem; st.stopScore = stopScoreOf(rem); st.stopGrade = gradeOf(st.stopScore);
-      st.doorOpen = true; st.doorT = 0;
+      st.doorOpen = true; st.doorT = 0; try { audChime(true); } catch (e) {}
       var nm = st.line.stations[st.nextStop];
       st.doorDwell = 4.5 + Math.min(6, (st.waitCount(nm) || 0) / 140);
       st.els.door.classList.add('on'); st.els.door.textContent = '关门';
       setMsg(st, '开门 · ' + nm + ' · 停车偏差 ' + Math.abs(rem).toFixed(2) + ' m · 精度 ' + st.stopGrade, 'good', 2600);
     } else {
       if (st.doorT < 1.2) { setMsg(st, '上下客中，请稍候…', '', 900); return; }
-      st.doorOpen = false; st.els.door.classList.remove('on'); st.els.door.textContent = '车门';
+      st.doorOpen = false; st.els.door.classList.remove('on'); st.els.door.textContent = '车门'; try { audChime(false); } catch (e) {}
       finishStop(st);
     }
   }
@@ -8324,9 +8352,8 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     return !!st.elevSet[st.lineId + ':' + lo];
   }
 
-  /* ===================== 八、WebGL 场景渲染（真实化：车体/司机室/隧道/轨道/站台/3D 乘客） ===================== */
-  var D_MIN = -70, D_MAX = 600, STEP_M = 5;
-  var NSEG = Math.round((D_MAX - D_MIN) / STEP_M);
+  /* ===================== 八、WebGL 场景渲染 v3（样条中心线 / 分块世界缓存 / 高光光照 / 车辆环境动画 / 音效） ===================== */
+  var D_MIN = -70, D_MAX = 600, STEP_M = 5, CHUNK = 40;
   var CAB_EYE = [0, 2.34, 1.58];
   var VIEWS = ['cab', 'front', 'chase'];
   var VIEW_LABEL = { cab: '司机室', front: '车头外', chase: '跟车' };
@@ -8361,8 +8388,10 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
   var PAX_HAIR = [[0.08, 0.08, 0.09], [0.12, 0.09, 0.07], [0.07, 0.07, 0.08], [0.20, 0.15, 0.11]];
   var ONE = [1, 1, 1], ZUV = [0, 0, 0, 0, 0, 0, 0, 0];
 
-  /* ---- 顶点写入：单 FloatArray，多批次共享，一帧一次上传 ---- */
-  var VB = new Float32Array(1600000), vp = 0, batches = [], curB = null;
+  /* ---- 顶点写入：单 FloatArray（14 float/顶点：pos3 nrm3 col4 uv2 spec1 gloss1） ---- */
+  var VF = 14, VBYTES = 56;
+  var VB = new Float32Array(1100000), vp = 0, batches = [], curB = null, curSpec = 0, curGloss = 8;
+  function mat(spec, gloss) { curSpec = spec; curGloss = gloss; }
   function vbNeed(k2) { if (vp + k2 > VB.length) { var nv = new Float32Array(Math.max((VB.length * 1.6) | 0, vp + k2)); nv.set(VB.subarray(0, vp)); VB = nv; } }
   function batch(tex, kind) {
     if (curB) curB.end = vp;
@@ -8370,8 +8399,8 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     batches.push(curB);
   }
   function vtx(x, y, z, nx, ny, nz, r, g, b, a, u, v) {
-    vbNeed(12); var o = vp; VB[o] = x; VB[o + 1] = y; VB[o + 2] = z; VB[o + 3] = nx; VB[o + 4] = ny; VB[o + 5] = nz;
-    VB[o + 6] = r; VB[o + 7] = g; VB[o + 8] = b; VB[o + 9] = a; VB[o + 10] = u; VB[o + 11] = v; vp = o + 12;
+    vbNeed(VF); var o = vp; VB[o] = x; VB[o + 1] = y; VB[o + 2] = z; VB[o + 3] = nx; VB[o + 4] = ny; VB[o + 5] = nz;
+    VB[o + 6] = r; VB[o + 7] = g; VB[o + 8] = b; VB[o + 9] = a; VB[o + 10] = u; VB[o + 11] = v; VB[o + 12] = curSpec; VB[o + 13] = curGloss; vp = o + VF;
   }
   function qN(a, b, c, d, n, col, al, uv) {
     al = al == null ? 1 : al; uv = uv || ZUV;
@@ -8383,7 +8412,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     vtx(c[0], c[1], c[2], nx, ny, nz, r, g, bl, al, uv[4], uv[5]);
     vtx(d[0], d[1], d[2], nx, ny, nz, r, g, bl, al, uv[6], uv[7]);
   }
-  /** 轴对齐盒子（在 x 偏移 lx 的局部系内），mask 字母：l(-x) r(+x) t(+y) d(-y) b(-z) k(+z) */
+  /** 轴对齐盒子（局部系内），mask 字母：l(-x) r(+x) t(+y) d(-y) b(-z) k(+z) */
   function boxAt(lx, x0, x1, y0, y1, z0, z1, col, mask, al) {
     mask = mask || 'lrtbk';
     if (mask.indexOf('l') >= 0) qN([lx + x0, y0, z1], [lx + x0, y0, z0], [lx + x0, y1, z0], [lx + x0, y1, z1], [-1, 0, 0], col, al);
@@ -8433,6 +8462,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     }
     return o;
   }
+  function matT(x, y, z) { return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1]; }
   function lookAt(eye, target, up) {
     var zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2];
     var zl = Math.hypot(zx, zy, zz) || 1; zx /= zl; zy /= zl; zz /= zl;
@@ -8550,6 +8580,13 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     c.fillText((SIGN[st.cityId] || SIGN.sz).name + ' · 公益广告', 20, h * 0.86);
     c.globalAlpha = 1;
   }
+  function drawGlowTex(c, w, h) {
+    c.fillStyle = '#000'; c.fillRect(0, 0, w, h);
+    var g = c.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+    g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.18, 'rgba(255,255,255,0.62)');
+    g.addColorStop(0.45, 'rgba(255,255,255,0.20)'); g.addColorStop(0.75, 'rgba(255,255,255,0.045)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+    c.fillStyle = g; c.fillRect(0, 0, w, h);
+  }
   function drawCabScreen(c, w, h, st) {
     var g = c.createLinearGradient(0, 0, 0, h); g.addColorStop(0, '#13294a'); g.addColorStop(1, '#060d16');
     c.fillStyle = g; c.fillRect(0, 0, w, h);
@@ -8588,6 +8625,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     T.wallT = ensureTex(gl, 'txWallT', 256, 256, function (c, w, h) { drawWallTex(c, w, h, true); }, { repeat: 1, mip: 1 });
     T.wallS = ensureTex(gl, 'txWallS', 256, 256, function (c, w, h) { drawWallTex(c, w, h, false); }, { repeat: 1, mip: 1 });
     T.floor = ensureTex(gl, 'txFloor', 256, 256, function (c, w, h) { drawFloorTex(c, w, h, st.cityId); }, { repeat: 1, mip: 1 });
+    T.glow = ensureTex(gl, 'txGlow', 128, 128, drawGlowTex, { mip: 0 });
     T.ad = [];
     for (var i = 0; i < 4; i++) {
       T.ad.push(ensureTex(gl, 'txAd' + i, 256, 128, (function (ii) { return function (c, w, h) { drawAdTex(c, w, h, st, ii); }; })(i), { mip: 1 }));
@@ -8635,770 +8673,1186 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     st._pax[k] = arr; return arr;
   }
 
-  function renderScene(st, dt) {
-    var G = st.G, gl = G.gl, L = G.loc;
-    syncGlSize(st);
-    var W = st.canvas.width, H = st.canvas.height;
-    gl.viewport(0, 0, W, H);
-    var env = envAt(st);
-    var T = prepTextures(st);
-    updateCabScreen(st, T);
-    var arc = st.arcCur, gL = st.gL, dir = st.dir, sa = gL.stopArc;
-    var view = st.view || 'cab';
-    var m = window.__metro;
-    var p0 = m.geoPoint(gL, arc);
-    var Fx = p0.tx * dir, Fy = p0.ty * dir, Rx = -Fy, Ry = Fx;
-    var i, k, d, de2, a, b2, c2, d2, j;
-
-    /* ---- 站点相对位置 ---- */
-    var nearSt = [];
-    for (k = 0; k < st.nSt; k++) {
-      var sKk = dir * (sa[k] - st.arc0) * 1000 - st.s;
-      if (sKk > D_MIN - PL - 30 && sKk < D_MAX + PL + 30) nearSt.push({ k: k, sK: sKk });
+  /* ---- 中心线样条（每条线缓存一次）：1 m 重采样 + 高斯平滑 + 解析切线/曲率 ---- */
+  var SPL = {};
+  function getSpline(st) {
+    var sp = SPL[st.lineId];
+    if (sp && sp.gL === st.gL) return sp;
+    var gL = st.gL, n = Math.max(3, Math.round(gL.total * 1000) + 1);
+    var rx = new Float32Array(n), ry = new Float32Array(n), i, k;
+    var cum = gL.cum, pts = gL.pts, lo = 0, nc = cum.length;
+    for (i = 0; i < n; i++) {
+      var a = Math.min(gL.total, i / 1000);
+      while (lo < nc - 2 && cum[lo + 1] < a) lo++;
+      var seg = Math.max(1e-9, cum[lo + 1] - cum[lo]), f = clamp((a - cum[lo]) / seg, 0, 1);
+      rx[i] = (pts[lo].x + (pts[lo + 1].x - pts[lo].x) * f) * 1000;
+      ry[i] = (pts[lo].y + (pts[lo + 1].y - pts[lo].y) * f) * 1000;
     }
-    function staAt(dd) { for (var q = 0; q < nearSt.length; q++) if (Math.abs(dd - nearSt[q].sK) <= PL) return nearSt[q].k; return -1; }
-    function sAt(dd) { return arc * 1000 + dir * dd; }
-    function tintTun(dd) {
-      var ph = sAt(dd) / 8; ph = ph - Math.floor(ph);
-      var bb = 0.72 + 0.28 * Math.pow(Math.cos((ph - 0.5) * Math.PI), 2);
-      return [bb, bb, bb];
+    // 高斯平滑位置（σ=3.2 m, R=9）去除折点，形成 C2 曲率
+    var R = 9, w = new Float64Array(2 * R + 1), ws = 0;
+    for (k = -R; k <= R; k++) { w[k + R] = Math.exp(-(k * k) / (2 * 10.24)); ws += w[k + R]; }
+    var xs = new Float32Array(n), ys = new Float32Array(n);
+    for (i = 0; i < n; i++) {
+      var sx = 0, sy = 0;
+      for (k = -R; k <= R; k++) { var j = i + k; if (j < 0) j = 0; else if (j >= n) j = n - 1; var ww = w[k + R]; sx += rx[j] * ww; sy += ry[j] * ww; }
+      xs[i] = sx / ws; ys[i] = sy / ws;
     }
-    var tKind = TUNNEL_STYLE[st.cityId] || 'circle';
-    if (st.cityId === 'bj' && /(10|14|15|16|17|19)\s*号线/.test(st.lineName || '')) tKind = 'circle';
-    var overhead = st.cityId !== 'hk';
-    var lcRgb = (function () { var c = hexRgb(st.lineColor || '#1f9944'); return [c[0] / 255, c[1] / 255, c[2] / 255]; })();
-    function zoneAt(dd) {
-      if (staAt(dd) >= 0) return 'st';
-      return elevAtArc(st, clamp(arc + dir * dd / 1000, 0, gL.total)) ? 'elev' : tKind;
+    var tx = new Float32Array(n), ty = new Float32Array(n), kk = new Float32Array(n);
+    for (i = 0; i < n; i++) {
+      var i0 = i > 1 ? i - 1 : 0, i1 = i < n - 2 ? i + 1 : n - 1;
+      var dx = xs[i1] - xs[i0], dy = ys[i1] - ys[i0], l = Math.hypot(dx, dy) || 1;
+      tx[i] = dx / l; ty[i] = dy / l;
     }
-
-    /* ---- 中心线采样（含车后段） ---- */
-    var smp = new Array(NSEG + 1);
-    for (i = 0; i <= NSEG; i++) {
-      var dd0 = D_MIN + i * STEP_M;
-      var gp = m.geoPoint(gL, clamp(arc + dir * dd0 / 1000, 0, gL.total));
-      smp[i] = (gp.x - p0.x) * 1000 * Rx + (gp.y - p0.y) * 1000 * Ry;
+    for (i = 0; i < n; i++) {
+      var a0 = i > 2 ? i - 2 : 0, a1 = i < n - 3 ? i + 2 : n - 1;
+      kk[i] = (tx[a0] * ty[a1] - ty[a0] * tx[a1]) / Math.max(1, a1 - a0);
     }
-    function latAt(dd) {
-      var f = (dd - D_MIN) / STEP_M;
-      if (f <= 0) return smp[0]; if (f >= NSEG) return smp[NSEG];
-      var i0 = f | 0, tt = f - i0; return smp[i0] + (smp[i0 + 1] - smp[i0]) * tt;
+    // 曲率再轻微平滑
+    var ks = new Float32Array(n);
+    for (i = 0; i < n; i++) {
+      var s2 = 0, c2 = 0;
+      for (k = -3; k <= 3; k++) { var j2 = i + k; if (j2 < 0) j2 = 0; else if (j2 >= n) j2 = n - 1; s2 += kk[j2]; c2++; }
+      ks[i] = s2 / c2;
     }
-    function P(dd, dx, y) { return [latAt(dd) + dx, y, -dd]; }
-    function stripX(dd, de3, x0, x1, y, col, al) { qN(P(dd, x0, y), P(dd, x1, y), P(de3, x1, y), P(de3, x0, y), [0, 1, 0], col, al); }
-    function vqX(dd, de3, x, y0, y1, col, nx, al) { qN(P(dd, x, y0), P(de3, x, y0), P(de3, x, y1), P(dd, x, y1), [nx, 0, 0], col, al); }
+    sp = { gL: gL, n: n, xs: xs, ys: ys, tx: tx, ty: ty, k: ks };
+    SPL[st.lineId] = sp;
+    return sp;
+  }
+  var _sr = [0, 0, 0, 0, 0];
+  function spRaw(sp, s, o) {
+    var n = sp.n;
+    if (s < 0) { o[0] = sp.xs[0] + sp.tx[0] * s; o[1] = sp.ys[0] + sp.ty[0] * s; o[2] = sp.tx[0]; o[3] = sp.ty[0]; o[4] = 0; return; }
+    if (s > n - 1) { var e = n - 1, d = s - e; o[0] = sp.xs[e] + sp.tx[e] * d; o[1] = sp.ys[e] + sp.ty[e] * d; o[2] = sp.tx[e]; o[3] = sp.ty[e]; o[4] = 0; return; }
+    var i = s | 0, t = s - i, j = i + 1 < n ? i + 1 : i;
+    o[0] = sp.xs[i] + (sp.xs[j] - sp.xs[i]) * t; o[1] = sp.ys[i] + (sp.ys[j] - sp.ys[i]) * t;
+    o[2] = sp.tx[i] + (sp.tx[j] - sp.tx[i]) * t; o[3] = sp.ty[i] + (sp.ty[j] - sp.ty[i]) * t;
+    o[4] = sp.k[i] + (sp.k[j] - sp.k[i]) * t;
+  }
 
-    /* ---- 相机 ---- */
-    var aspect = W / Math.max(1, H);
-    var extFov = Math.min(74, Math.max(52, 2 * Math.atan(0.46 / aspect) * 180 / Math.PI));
-    var cam;
-    if (view === 'front') cam = { eye: [-2.15, 2.05, -7.4], target: [0.25, 1.85, 1.2], fov: extFov };
-    else if (view === 'chase') cam = { eye: [1.90, 2.75, -12.5], target: [-0.05, 1.90, 2.2], fov: extFov };
-    else cam = { eye: [CAB_EYE[0], CAB_EYE[1], CAB_EYE[2]], target: [0, 0.20, -40], fov: 64 };
-    var viewM = lookAt(cam.eye, cam.target, [0, 1, 0]);
-    var mvp = mat4mul(persp(cam.fov * Math.PI / 180, aspect, 0.08, 820), viewM);
-
-    /* ---- 光照 ---- */
-    var dayF = clamp((env.sky[1] - 0.03) / 0.62, 0, 1);
-    var camZone = zoneAt(view === 'cab' ? 0 : -cam.eye[2]);
-    var amb, sunCol, fill = [0, 0, 0], fogCol, fogK;
-    if (camZone === 'elev') {
-      var nt = env.night || dayF < 0.15;
-      amb = nt ? [0.20, 0.24, 0.34] : [0.52 + 0.10 * dayF, 0.55 + 0.10 * dayF, 0.62 + 0.08 * dayF];
-      sunCol = nt ? [0, 0, 0] : [0.42 * dayF, 0.38 * dayF, 0.30 * dayF];
-      fogCol = [env.sky[0], env.sky[1], env.sky[2]]; fogK = 0.0022;
-    } else if (camZone === 'st') {
-      amb = [0.58, 0.60, 0.64]; sunCol = [0, 0, 0];
-      fogCol = [0.050, 0.056, 0.068]; fogK = 0.0042;
-    } else {
-      amb = [0.40, 0.42, 0.47]; sunCol = [0, 0, 0];
-      fogCol = [0.022, 0.027, 0.038]; fogK = 0.0052;
+  /* ---- 音效（WebAudio 合成：牵引变频 / 轨缝节拍 / 风噪 / 制动泄气 / 开关门提示） ---- */
+  var AUD = { ctx: null, g: null, nodes: null, on: true };
+  function audPref() { try { return localStorage.getItem('pmetro.drive.sound') !== '0'; } catch (e) { return true; } }
+  function audInit(st) {
+    audStop(st);
+    AUD.on = audPref();
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+      var ctx = new AC(), g = ctx.createGain(); g.gain.value = AUD.on ? 0.9 : 0; g.connect(ctx.destination);
+      var len = Math.max(1, Math.round(ctx.sampleRate * 2)), buf = ctx.createBuffer(1, len, ctx.sampleRate), ch = buf.getChannelData(0);
+      for (var i = 0; i < len; i++) ch[i] = Math.random() * 2 - 1;
+      var osc = ctx.createOscillator(); osc.type = 'sawtooth'; osc.frequency.value = 40;
+      var osc2 = ctx.createOscillator(); osc2.type = 'triangle'; osc2.frequency.value = 80;
+      var tf = ctx.createBiquadFilter(); tf.type = 'lowpass'; tf.frequency.value = 600; tf.Q.value = 2.5;
+      var tg = ctx.createGain(); tg.gain.value = 0;
+      osc.connect(tf); osc2.connect(tf); tf.connect(tg); tg.connect(g); osc.start(); osc2.start();
+      var ns = ctx.createBufferSource(); ns.buffer = buf; ns.loop = true;
+      var nf = ctx.createBiquadFilter(); nf.type = 'bandpass'; nf.frequency.value = 380; nf.Q.value = 0.8;
+      var ng = ctx.createGain(); ng.gain.value = 0;
+      ns.connect(nf); nf.connect(ng); ng.connect(g); ns.start();
+      var bs = ctx.createBufferSource(); bs.buffer = buf; bs.loop = true;
+      var bf = ctx.createBiquadFilter(); bf.type = 'bandpass'; bf.frequency.value = 2400; bf.Q.value = 1.2;
+      var bg = ctx.createGain(); bg.gain.value = 0;
+      bs.connect(bf); bf.connect(bg); bg.connect(g); bs.start();
+      AUD.ctx = ctx; AUD.nodes = { osc: osc, osc2: osc2, tf: tf, tg: tg, nf: nf, ng: ng, bg: bg, buf: buf };
+      if (ctx.state === 'suspended') { try { ctx.resume(); } catch (e) {} }
+    } catch (e) { AUD.ctx = null; AUD.nodes = null; }
+  }
+  function audStop(st) {
+    try { if (AUD.ctx && AUD.ctx.close) AUD.ctx.close(); } catch (e) {}
+    AUD.ctx = null; AUD.nodes = null;
+  }
+  function audSet(st, on) {
+    AUD.on = !!on;
+    try { localStorage.setItem('pmetro.drive.sound', on ? '1' : '0'); } catch (e) {}
+    if (AUD.g && AUD.ctx) { try { AUD.g.gain.setTargetAtTime(on ? 0.9 : 0, AUD.ctx.currentTime, 0.03); } catch (e) {} }
+    if (st && st.els && st.els.snd) { st.els.snd.textContent = on ? '🔊' : '🔇'; st.els.snd.dataset.on = on ? '1' : '0'; }
+  }
+  function audClack(lvl, tunnel) {
+    if (!AUD.ctx || !AUD.nodes) return;
+    try {
+      var ctx = AUD.ctx, t = ctx.currentTime;
+      var s = ctx.createBufferSource(); s.buffer = AUD.nodes.buf;
+      var f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = tunnel ? 1500 : 1100; f.Q.value = 1.1;
+      var g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(lvl, t + 0.006); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+      s.connect(f); f.connect(g); g.connect(AUD.g);
+      s.start(t, Math.random() * 1.5, 0.12);
+      var o = ctx.createOscillator(); o.type = 'sine'; o.frequency.setValueAtTime(74, t); o.frequency.exponentialRampToValueAtTime(46, t + 0.08);
+      var og = ctx.createGain(); og.gain.setValueAtTime(lvl * 0.9, t); og.gain.exponentialRampToValueAtTime(0.0001, t + 0.1);
+      o.connect(og); og.connect(AUD.g); o.start(t); o.stop(t + 0.12);
+    } catch (e) {}
+  }
+  function audChime(open) {
+    if (!AUD.ctx || !AUD.g) return;
+    try {
+      var ctx = AUD.ctx, t = ctx.currentTime, seq = open ? [659, 523] : [523, 659];
+      for (var i = 0; i < 2; i++) {
+        var o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = seq[i];
+        var g = ctx.createGain(), t0 = t + i * 0.16;
+        g.gain.setValueAtTime(0.0001, t0); g.gain.linearRampToValueAtTime(0.09, t0 + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.14);
+        o.connect(g); g.connect(AUD.g); o.start(t0); o.stop(t0 + 0.16);
+      }
+    } catch (e) {}
+  }
+  function audTick(st, dt, tunnel) {
+    if (!AUD.ctx || !AUD.nodes) return;
+    var t = AUD.ctx.currentTime, nd = AUD.nodes, v = st.v || 0, spd = Math.min(1, v / 20);
+    var f0 = 26 + v * 26;
+    try {
+      nd.osc.frequency.setTargetAtTime(f0, t, 0.06);
+      nd.osc2.frequency.setTargetAtTime(f0 * 2.02, t, 0.06);
+      nd.tf.frequency.setTargetAtTime(240 + v * 85 + (st.control === 'power' ? 380 : 0), t, 0.08);
+      var tw = st.control === 'power' ? (0.050 + 0.075 * (1 - 0.55 * Math.min(1, v / 22))) : (st.control === 'brake' ? 0.020 : 0.010);
+      if (st.doorOpen) tw = 0.005;
+      nd.tg.gain.setTargetAtTime(tw, t, 0.08);
+      nd.ng.gain.setTargetAtTime(Math.pow(spd, 1.5) * (tunnel ? 0.085 : 0.042) + 0.005 * spd, t, 0.15);
+      nd.nf.frequency.setTargetAtTime(300 + v * 22, t, 0.2);
+      var bwg = (st.control === 'brake' || st.control === 'emerg') && v > 0.6 ? Math.min(0.075, 0.02 + v * 0.004) : 0;
+      nd.bg.gain.setTargetAtTime(bwg, t, 0.12);
+    } catch (e) {}
+    if (v > 0.5) {
+      st._clackD = (st._clackD || 0) + v * dt;
+      if (st._clackD >= 12.5) { st._clackD -= 12.5; audClack(Math.min(1, v / 13) * (tunnel ? 0.11 : 0.065), tunnel); }
     }
-    if (view === 'cab') fill = [0.11, 0.11, 0.12]; else fill = [0.10, 0.11, 0.13];
-    var sunView = vDir(viewM, [0.42, 0.78, -0.46]);
-    var headPosV = vPoint(viewM, [0, 1.06, -0.20]);
-    var headDirV = view === 'cab' ? vDir(viewM, nrm3v([0, -0.055, -1])) : [0, 0, -1];
-    var headCol = view === 'cab' ? [1.30, 1.22, 1.05] : [0, 0, 0], headRange = 165;
+  }
 
-    /* ================= 几何构建 ================= */
-    vp = 0; batches = []; curB = null;
+  /* ---- 世界系几何辅助（G_SP/G_OX/G_OZ/G_DIR：当前样条、网格原点、行进方向） ---- */
+  var G_SP = null, G_OX = 0, G_OZ = 0, G_DIR = 1;
+  function PW(s, dx, y) {
+    spRaw(G_SP, s, _sr);
+    var d = G_DIR, tx = _sr[2], ty = _sr[3];
+    return [_sr[0] + d * ty * dx - G_OX, y, -_sr[1] + d * tx * dx - G_OZ];
+  }
+  function NW(s, lx, ly) { spRaw(G_SP, s, _sr); var d = G_DIR; return [d * _sr[3] * lx, ly, d * _sr[2] * lx]; }
+  function FWn(s) { spRaw(G_SP, s, _sr); var d = G_DIR; return [d * _sr[2], 0, -d * _sr[3]]; }
+  function qX(s0, s1, dx, y0, y1, nx, col, al) { qN(PW(s0, dx, y0), PW(s1, dx, y0), PW(s1, dx, y1), PW(s0, dx, y1), NW((s0 + s1) * 0.5, nx, 0), col, al); }
+  function stripX(s0, s1, x0, x1, y, col, al) { qN(PW(s0, x0, y), PW(s1, x0, y), PW(s1, x1, y), PW(s0, x1, y), [0, 1, 0], col, al); }
+  /** 沿轨道方向的长方盒：sC 中心绝对弧长，half 半长，dx0/dx1 横向，mask 同 boxAt（b=前进端 k=后退端） */
+  function boxS(sC, half, dx0, dx1, y0, y1, col, mask, al) {
+    mask = mask || 'lrtbk';
+    var d = G_DIR, sf = sC + d * half, sb = sC - d * half;
+    if (mask.indexOf('l') >= 0) qN(PW(sb, dx0, y0), PW(sf, dx0, y0), PW(sf, dx0, y1), PW(sb, dx0, y1), NW(sC, -1, 0), col, al);
+    if (mask.indexOf('r') >= 0) qN(PW(sf, dx1, y0), PW(sb, dx1, y0), PW(sb, dx1, y1), PW(sf, dx1, y1), NW(sC, 1, 0), col, al);
+    if (mask.indexOf('t') >= 0) qN(PW(sb, dx0, y1), PW(sb, dx1, y1), PW(sf, dx1, y1), PW(sf, dx0, y1), [0, 1, 0], col, al);
+    if (mask.indexOf('d') >= 0) qN(PW(sb, dx0, y0), PW(sf, dx0, y0), PW(sf, dx1, y0), PW(sb, dx1, y0), [0, -1, 0], col, al);
+    if (mask.indexOf('b') >= 0) { var fw = FWn(sC); qN(PW(sf, dx0, y0), PW(sf, dx1, y0), PW(sf, dx1, y1), PW(sf, dx0, y1), fw, col, al); }
+    if (mask.indexOf('k') >= 0) { var fw2 = FWn(sC); qN(PW(sb, dx0, y0), PW(sb, dx1, y0), PW(sb, dx1, y1), PW(sb, dx0, y1), [-fw2[0], 0, -fw2[2]], col, al); }
+  }
+  /** 3D 块面乘客（站台 / 走动共用），坐标均为世界系（经 PW → 当前原点局部系） */
+  function paxFig(sC, x0, y0, h, coat, pants, skin, hair, bag, swing) {
+    var d = G_DIR, sA = sC + d * (swing || 0), sB = sC - d * (swing || 0);
+    boxS(sA + 0.07, 0.07, x0 - 0.13, x0 - 0.015, y0, y0 + 0.86 * h, pants, 'lrkb');
+    boxS(sB - 0.07, 0.07, x0 + 0.015, x0 + 0.13, y0, y0 + 0.86 * h, pants, 'lrkb');
+    boxS(sA + 0.07, 0.085, x0 - 0.14, x0 - 0.01, y0, y0 + 0.07, [0.07, 0.07, 0.08], 'lrtbk');
+    boxS(sB - 0.07, 0.085, x0 + 0.01, x0 + 0.14, y0, y0 + 0.07, [0.07, 0.07, 0.08], 'lrtbk');
+    boxS(sC, 0.11, x0 - 0.19, x0 + 0.19, y0 + 0.84 * h, y0 + 1.42 * h, coat, 'lrtbk');
+    boxS(sC, 0.07, x0 - 0.255, x0 - 0.185, y0 + 0.90 * h, y0 + 1.40 * h, coat, 'lrkb');
+    boxS(sC, 0.07, x0 + 0.185, x0 + 0.255, y0 + 0.90 * h, y0 + 1.40 * h, coat, 'lrkb');
+    boxS(sC, 0.085, x0 - 0.085, x0 + 0.085, y0 + 1.45 * h, y0 + 1.63 * h, skin, 'lrtbk');
+    boxS(sC, 0.095, x0 - 0.095, x0 + 0.095, y0 + 1.60 * h, y0 + 1.68 * h, hair, 'lrtbk');
+    if (bag) boxS(sC, 0.10, x0 + 0.19, x0 + 0.26, y0 + 0.95 * h, y0 + 1.35 * h, [0.25, 0.27, 0.32], 'lrtbk');
+  }
 
-    /* ---------- 车体（车外视角） ---------- */
-    var buildTrain = function () {
-      var body = C.body, roof = C.roof, glass = C.glass, lc = lcRgb;
-      var dkF = [0.10, 0.12, 0.15], skF = [0.21, 0.23, 0.26], glassF = [0.09, 0.13, 0.18];
-      var ii, jj, bs;
-      // 车头断面（前缘 bb → 车身 bb）
-      var NZ = [
-        { b: 0.04, hw: 1.20, yb: 0.55, yt: 3.44, rb: 1.13 },
-        { b: 0.95, hw: 1.41, yb: 0.44, yt: 3.74, rb: 1.34 },
-        { b: 2.20, hw: 1.44, yb: 0.36, yt: 3.80, rb: 1.44 },
-        { b: 3.60, hw: 1.44, yb: 0.26, yt: 3.80, rb: 1.44 }
-      ];
-      var l0 = latAt(0.04);
-      var F = function (x, y, bb) { return [l0 + x, y, bb]; };
-      // 前脸横带
-      var bandF = function (y0, y1, hw0, hw1, col) {
-        qN(F(-hw0, y0, 0.04), F(hw0, y0, 0.04), F(hw1, y1, 0.04), F(-hw1, y1, 0.04), [0, 0, -1], col);
-      };
-      bandF(0.55, 0.98, 1.17, 1.19, skF);
-      bandF(0.98, 1.24, 1.19, 1.20, body);
-      bandF(1.24, 1.50, 1.20, 1.20, lc);
-      bandF(1.50, 2.04, 1.20, 1.20, body);
-      // 风挡两侧黑框
-      qN(F(-1.20, 2.04, 0.04), F(-1.05, 2.04, 0.04), F(-1.05, 2.96, 0.04), F(-1.20, 2.96, 0.04), [0, 0, -1], dkF);
-      qN(F(1.05, 2.04, 0.04), F(1.20, 2.04, 0.04), F(1.20, 2.96, 0.04), F(1.05, 2.96, 0.04), [0, 0, -1], dkF);
-      bandF(2.96, 3.44, 1.14, 1.14, body);
-      bandF(3.00, 3.40, 0.70, 0.70, [0.045, 0.05, 0.06]);
-      // 后倾风挡
-      qN(F(-1.05, 2.04, 0.05), F(1.05, 2.04, 0.05), F(1.00, 2.96, 0.50), F(-1.00, 2.96, 0.50), [0, 0.42, -0.91], glassF);
-      // 雨刮
-      bar3(F(-0.44, 2.12, 0.085), F(-0.12, 2.64, 0.40), 0.014, [0.04, 0.04, 0.05]);
-      bar3(F(0.12, 2.12, 0.085), F(0.44, 2.64, 0.40), 0.014, [0.04, 0.04, 0.05]);
-      // 风挡上檐（眉板）
-      qN(F(-1.00, 2.96, 0.50), F(1.00, 2.96, 0.50), F(1.14, 3.44, 0.04), F(-1.14, 3.44, 0.04), [0, 0.80, 0.59], body);
-      // 目的地显示屏（前脸上部，贴图）
-      batch(T.dest.tex, 0);
-      qN(F(-0.66, 3.05, 0.03), F(0.66, 3.05, 0.03), F(0.66, 3.35, 0.03), F(-0.66, 3.35, 0.03), [0, 0, -1], [1, 1, 1], 1, [1, 1, 0, 1, 0, 0, 1, 0]);
-      batch(null, 0);
-      // 前照灯 / 日行灯
-      for (bs = -1; bs <= 1; bs += 2) {
-        var hx0 = bs * 0.80 - 0.17, hx1 = bs * 0.80 + 0.17;
-        qN(F(hx0, 1.02, 0.026), F(hx1, 1.02, 0.026), F(hx1, 1.15, 0.026), F(hx0, 1.15, 0.026), [0, 0, 0], [1.0, 0.96, 0.84]);
-        qN(F(hx0, 1.180, 0.026), F(hx1, 1.180, 0.026), F(hx1, 1.212, 0.026), F(hx0, 1.212, 0.026), [0, 0, 0], [0.82, 0.90, 1.0]);
-      }
-      // 车钩
-      boxAt(l0, -0.26, 0.26, 0.40, 0.76, -0.24, 0.30, [0.13, 0.14, 0.16], 'lrtbk');
-      boxAt(l0, -0.12, 0.12, 0.46, 0.66, -0.36, -0.22, [0.20, 0.21, 0.24], 'lrtbk');
-      // 车头侧壁 / 黑化窗带 / 圆角肩部 / 顶面
-      for (var q = 0; q < NZ.length - 1; q++) {
-        var A = NZ[q], B = NZ[q + 1];
-        for (var sd = -1; sd <= 1; sd += 2) {
-          var gn = [sd, 0, -0.2];
-          qN([l0 + sd * A.hw, A.yb, A.b], [l0 + sd * B.hw, B.yb, B.b], [l0 + sd * B.hw, 2.04, B.b], [l0 + sd * A.hw, 2.04, A.b], gn, body);
-          if (q <= 1) {
-            qN([l0 + sd * A.hw, 2.04, A.b], [l0 + sd * B.hw, 2.04, B.b], [l0 + sd * B.hw, B.yt - 0.24, B.b], [l0 + sd * A.hw, A.yt - 0.24, A.b], gn, glassF);
-          } else {
-            qN([l0 + sd * (A.hw + 0.004), 1.24, A.b], [l0 + sd * (B.hw + 0.004), 1.24, B.b], [l0 + sd * (B.hw + 0.004), 1.50, B.b], [l0 + sd * (A.hw + 0.004), 1.50, A.b], gn, lc);
-            qN([l0 + sd * (A.hw + 0.004), 2.04, A.b], [l0 + sd * (B.hw + 0.004), 2.04, B.b], [l0 + sd * (B.hw + 0.004), 2.92, B.b], [l0 + sd * (A.hw + 0.004), 2.92, A.b], gn, glassF);
-            qN([l0 + sd * (A.hw + 0.002), 2.92, A.b], [l0 + sd * (B.hw + 0.002), 2.92, B.b], [l0 + sd * B.hw, B.yt - 0.24, B.b], [l0 + sd * A.hw, A.yt - 0.24, A.b], gn, body);
-          }
-          qN([l0 + sd * A.hw, A.yt - 0.24, A.b], [l0 + sd * B.hw, B.yt - 0.24, B.b], [l0 + sd * B.rb, B.yt, B.b], [l0 + sd * A.rb, A.yt, A.b], [sd * 0.7, 0.7, 0], body);
-        }
-        qN([l0 - A.rb, A.yt, A.b], [l0 - B.rb, B.yt, B.b], [l0 + B.rb, B.yt, B.b], [l0 + A.rb, A.yt, A.b], [0, 1, 0], roof);
-      }
-      void dkF;
-      function BP(bb, dx, y) { return [latAt(-bb) + dx, y, bb]; }
-      // 车身（3m 分段随弯）
-      var hwB = 1.44, yBB = 0.26, yTB = 3.80;
-      for (var b0 = 3.6; b0 < TRAIN_LEN - 0.01; b0 += 3.0) {
-        var b1 = Math.min(TRAIN_LEN, b0 + 3.0);
-        qN(BP(b0, -hwB, yBB), BP(b1, -hwB, yBB), BP(b1, -hwB, yTB), BP(b0, -hwB, yTB), [-1, 0, 0], body);
-        qN(BP(b0, hwB, yBB), BP(b1, hwB, yBB), BP(b1, hwB, yTB), BP(b0, hwB, yTB), [1, 0, 0], body);
-        qN(BP(b0, -hwB, yTB), BP(b1, -hwB, yTB), BP(b1, hwB, yTB), BP(b0, hwB, yTB), [0, 1, 0], roof);
-        qN(BP(b0, -hwB - 0.012, 1.45), BP(b1, -hwB - 0.012, 1.45), BP(b1, -hwB - 0.012, 2.02), BP(b0, -hwB - 0.012, 2.02), [-1, 0, 0], lc);
-        qN(BP(b0, hwB + 0.012, 1.45), BP(b1, hwB + 0.012, 1.45), BP(b1, hwB + 0.012, 2.02), BP(b0, hwB + 0.012, 2.02), [1, 0, 0], lc);
-        qN(BP(b0, -hwB - 0.006, 0.26), BP(b1, -hwB - 0.006, 0.26), BP(b1, -hwB - 0.006, 0.90), BP(b0, -hwB - 0.006, 0.90), [-1, 0, 0], [0.34, 0.36, 0.39]);
-        qN(BP(b0, hwB + 0.006, 0.26), BP(b1, hwB + 0.006, 0.26), BP(b1, hwB + 0.006, 0.90), BP(b0, hwB + 0.006, 0.90), [1, 0, 0], [0.34, 0.36, 0.39]);
-      }
-      // 尾盖 + 尾灯
-      var lT = latAt(-TRAIN_LEN);
-      qN([lT - hwB, yBB, TRAIN_LEN], [lT + hwB, yBB, TRAIN_LEN], [lT + hwB, yTB, TRAIN_LEN], [lT - hwB, yTB, TRAIN_LEN], [0, 0, 1], body);
-      for (var ts = -1; ts <= 1; ts += 2) {
-        var tl0 = lT + ts * 0.82 - 0.16, tl1 = lT + ts * 0.82 + 0.16;
-        qN([tl0, 1.15, TRAIN_LEN + 0.02], [tl1, 1.15, TRAIN_LEN + 0.02], [tl1, 1.36, TRAIN_LEN + 0.02], [tl0, 1.36, TRAIN_LEN + 0.02], [0, 0, 0], [1.0, 0.18, 0.12]);
-      }
-      // 车窗
-      var wins = [];
-      for (var ci = 0; ci < CAR_N; ci++) {
-        var base = ci * CAR_LEN, edges = [base + 0.8];
-        for (jj = 0; jj < DOOR_OFFS.length; jj++) edges.push(base + DOOR_OFFS[jj] - 1.05, base + DOOR_OFFS[jj] + 1.05);
-        edges.push(base + CAR_LEN - 0.8);
-        for (jj = 0; jj + 1 < edges.length; jj += 2) if (edges[jj + 1] - edges[jj] > 0.6 && edges[jj] > 4.1) wins.push([edges[jj], edges[jj + 1]]);
-      }
-      for (var wi = 0; wi < wins.length; wi++) {
-        var w0 = wins[wi][0], w1 = wins[wi][1], gw = 1.455;
-        qN(BP(w0, -gw, 1.92), BP(w1, -gw, 1.92), BP(w1, -gw, 2.80), BP(w0, -gw, 2.80), [-1, 0, 0], glass);
-        qN(BP(w0, gw, 1.92), BP(w1, gw, 1.92), BP(w1, gw, 2.80), BP(w0, gw, 2.80), [1, 0, 0], glass);
-        qN(BP(w0, -gw - 0.01, 2.80), BP(w1, -gw - 0.01, 2.80), BP(w1, -gw - 0.01, 2.85), BP(w0, -gw - 0.01, 2.85), [-1, 0, 0], [0.24, 0.26, 0.29]);
-        qN(BP(w0, gw + 0.01, 2.80), BP(w1, gw + 0.01, 2.80), BP(w1, gw + 0.01, 2.85), BP(w0, gw + 0.01, 2.85), [1, 0, 0], [0.24, 0.26, 0.29]);
-      }
-      // 车门
-      var dOpen = !!st.doorOpen;
-      for (var di = 0; di < TRAIN_DOORS.length; di++) {
-        var db2 = TRAIN_DOORS[di];
-        if (db2 < 4.4 || db2 > TRAIN_LEN - 1.5) continue;
-        for (var sd = -1; sd <= 1; sd += 2) {
-          var gx = sd * 1.452;
-          if (dOpen) {
-            qN(BP(db2 - 0.70, sd * 1.40, 0.36), BP(db2 + 0.70, sd * 1.40, 0.36), BP(db2 + 0.70, sd * 1.40, 2.86), BP(db2 - 0.70, sd * 1.40, 2.86), [0, 0, 0], [0.78, 0.76, 0.68]);
-            qN(BP(db2 - 0.70, sd * 1.44, 0.36), BP(db2 + 0.70, sd * 1.44, 0.36), BP(db2 + 0.70, sd * 1.40, 0.36), BP(db2 - 0.70, sd * 1.40, 0.36), [0, 1, 0], [0.45, 0.45, 0.46]);
-            bar3(BP(db2, sd * 1.38, 0.40), BP(db2, sd * 1.38, 2.70), 0.022, C.yellow, 1, 1);
-            qN(BP(db2 - 0.76, gx, 0.36), BP(db2 - 0.70, gx, 0.36), BP(db2 - 0.70, gx, 2.86), BP(db2 - 0.76, gx, 2.86), [sd, 0, 0], [0.22, 0.24, 0.27]);
-            qN(BP(db2 + 0.70, gx, 0.36), BP(db2 + 0.76, gx, 0.36), BP(db2 + 0.76, gx, 2.86), BP(db2 + 0.70, gx, 2.86), [sd, 0, 0], [0.22, 0.24, 0.27]);
-          } else {
-            qN(BP(db2 - 0.70, gx, 0.36), BP(db2 - 0.02, gx, 0.36), BP(db2 - 0.02, gx, 2.86), BP(db2 - 0.70, gx, 2.86), [sd, 0, 0], [0.82, 0.84, 0.86]);
-            qN(BP(db2 + 0.02, gx, 0.36), BP(db2 + 0.70, gx, 0.36), BP(db2 + 0.70, gx, 2.86), BP(db2 + 0.02, gx, 2.86), [sd, 0, 0], [0.82, 0.84, 0.86]);
-            qN(BP(db2 - 0.62, gx + sd * 0.004, 1.55), BP(db2 - 0.10, gx + sd * 0.004, 1.55), BP(db2 - 0.10, gx + sd * 0.004, 2.55), BP(db2 - 0.62, gx + sd * 0.004, 2.55), [sd, 0, 0], glass);
-            qN(BP(db2 + 0.10, gx + sd * 0.004, 1.55), BP(db2 + 0.62, gx + sd * 0.004, 1.55), BP(db2 + 0.62, gx + sd * 0.004, 2.55), BP(db2 + 0.10, gx + sd * 0.004, 2.55), [sd, 0, 0], glass);
-            qN(BP(db2 - 0.02, gx + sd * 0.006, 0.36), BP(db2 + 0.02, gx + sd * 0.006, 0.36), BP(db2 + 0.02, gx + sd * 0.006, 2.86), BP(db2 - 0.02, gx + sd * 0.006, 2.86), [sd, 0, 0], [0.16, 0.18, 0.20]);
-          }
-        }
-      }
-      // 转向架 / 车顶空调 / 受电弓
-      for (ci = 0; ci < CAR_N; ci++) {
-        var cb = ci * CAR_LEN;
-        for (var bi = 0; bi < 2; bi++) {
-          var bb = cb + (bi ? 18.0 : 4.0), lb = latAt(-bb);
-          boxAt(lb, -1.20, 1.20, 0.10, 0.62, bb - 1.55, bb + 1.55, [0.12, 0.13, 0.15], 'lrk');
-          boxAt(lb, -1.36, -1.22, 0.12, 0.72, bb - 1.1, bb - 0.45, [0.15, 0.16, 0.18], 'lrk');
-          boxAt(lb, -1.36, -1.22, 0.12, 0.72, bb + 0.45, bb + 1.1, [0.15, 0.16, 0.18], 'lrk');
-          boxAt(lb, 1.22, 1.36, 0.12, 0.72, bb - 1.1, bb - 0.45, [0.15, 0.16, 0.18], 'lrk');
-          boxAt(lb, 1.22, 1.36, 0.12, 0.72, bb + 0.45, bb + 1.1, [0.15, 0.16, 0.18], 'lrk');
-          var ab = cb + (bi ? 14.8 : 6.2), la = latAt(-ab);
-          boxAt(la, -0.85, 0.85, 3.80, 4.06, ab - 1.7, ab + 1.7, [0.72, 0.74, 0.77], 'lrtbk');
-          boxAt(la, -0.45, 0.45, 4.06, 4.12, ab - 0.7, ab + 0.7, [0.45, 0.47, 0.50], 'lrtbk');
-        }
-      }
-      if (overhead) {
-        var pb = 11.0, lpb = latAt(-pb);
-        bar3([lpb - 0.32, 3.86, pb + 1.2], [lpb, 4.58, pb], 0.03, [0.24, 0.25, 0.27]);
-        bar3([lpb + 0.32, 3.86, pb + 1.2], [lpb, 4.58, pb], 0.03, [0.24, 0.25, 0.27]);
-        boxAt(lpb, -0.70, 0.70, 4.58, 4.64, pb - 0.10, pb + 0.10, [0.42, 0.34, 0.30], 'lrtbk');
-      }
-    };
-
-    /* ---------- 司机室内部（车内视角） ---------- */
-    var buildCab = function () {
-      var dk = [0.10, 0.11, 0.13], md = [0.15, 0.17, 0.20], lt = [0.22, 0.24, 0.28], lt2 = [0.36, 0.39, 0.44];
-      var cowlY = 1.98, cowlZ = 0.10, topY = 2.96, px = 1.04, hwC = 1.34;
-      var pTopY = cowlY, pTopZ = cowlZ + 0.01, pBotY = 1.70, pBotZ = 0.46;
-      var i1;
-      // 顶棚 + 顶灯
-      qN([-hwC, topY, 0.04], [hwC, topY, 0.04], [hwC, topY, 2.2], [-hwC, topY, 2.2], [0, -1, 0], lt);
-      qN([-0.24, topY - 0.012, 0.22], [0.24, topY - 0.012, 0.22], [0.24, topY - 0.012, 1.5], [-0.24, topY - 0.012, 1.5], [0, 0, 0], [1.0, 0.96, 0.88]);
-      // 侧壁 / 侧窗 / 饰线
-      qN([-hwC, 0.95, 0.04], [-hwC, 0.95, 2.2], [-hwC, topY, 2.2], [-hwC, topY, 0.04], [1, 0, 0], lt);
-      qN([hwC, 0.95, 2.2], [hwC, 0.95, 0.04], [hwC, topY, 0.04], [hwC, topY, 2.2], [-1, 0, 0], lt);
-      qN([-hwC + 0.012, 1.76, 0.16], [-hwC + 0.012, 1.76, 1.02], [-hwC + 0.012, 2.60, 1.02], [-hwC + 0.012, 2.60, 0.16], [1, 0, 0], C.glass);
-      qN([hwC - 0.012, 1.76, 1.02], [hwC - 0.012, 1.76, 0.16], [hwC - 0.012, 2.60, 0.16], [hwC - 0.012, 2.60, 1.02], [-1, 0, 0], C.glass);
-      qN([-hwC + 0.008, 2.66, 0.08], [-hwC + 0.008, 2.66, 1.04], [-hwC + 0.008, 2.74, 1.04], [-hwC + 0.008, 2.74, 0.08], [1, 0, 0], lcRgb);
-      qN([hwC - 0.008, 2.66, 1.04], [hwC - 0.008, 2.66, 0.08], [hwC - 0.008, 2.74, 0.08], [hwC - 0.008, 2.74, 1.04], [-1, 0, 0], lcRgb);
-      // A 柱
-      boxAt(0, px, hwC, cowlY - 0.02, topY, 0.04, 0.24, lt2, 'rbk');
-      boxAt(0, -hwC, -px, cowlY - 0.02, topY, 0.04, 0.24, lt2, 'lbk');
-      // 风挡下沿檐口 + 遮阳板
-      boxAt(0, -hwC, hwC, cowlY - 0.03, cowlY + 0.012, cowlZ - 0.06, cowlZ + 0.05, lt2, 'rtk');
-      qN([-px - 0.04, topY - 0.11, cowlZ + 0.02], [px + 0.04, topY - 0.11, cowlZ + 0.02], [px + 0.04, topY - 0.07, 0.34], [-px - 0.04, topY - 0.07, 0.34], [0, -1, 0.3], dk);
-      // 雨刮
-      bar3([-0.40, cowlY + 0.03, cowlZ + 0.02], [-0.24, 2.36, cowlZ + 0.015], 0.007, [0.05, 0.05, 0.06]);
-      bar3([0.22, cowlY + 0.03, cowlZ + 0.02], [0.38, 2.36, cowlZ + 0.015], 0.007, [0.05, 0.05, 0.06]);
-      // 仪表台：倾斜面板 + 平桌面 + 前立面
-      var pN = nrm3v([0, 0.35, 0.28]);
-      qN([-hwC, pBotY, pBotZ], [hwC, pBotY, pBotZ], [hwC, pTopY, pTopZ], [-hwC, pTopY, pTopZ], pN, md);
-      qN([-hwC, pBotY, pBotZ], [hwC, pBotY, pBotZ], [hwC, pBotY, 0.95], [-hwC, pBotY, 0.95], [0, 1, 0], dk);
-      qN([-hwC, 0.95, 0.95], [hwC, 0.95, 0.95], [hwC, pBotY, 0.95], [-hwC, pBotY, 0.95], [0, 0, 1], md);
-      var PT = function (x, t, lift) {
-        return [x, pTopY + (pBotY - pTopY) * t + pN[1] * lift, pTopZ + (pBotZ - pTopZ) * t + pN[2] * lift];
-      };
-      // 显示屏外框 + 屏面（贴图，自发光）
-      qN(PT(-0.245, 0.13, 0.008), PT(0.245, 0.13, 0.008), PT(0.245, 0.85, 0.008), PT(-0.245, 0.85, 0.008), pN, [0.035, 0.04, 0.05]);
-      batch(T.scr.tex, 0);
-      qN(PT(-0.215, 0.16, 0.015), PT(0.215, 0.16, 0.015), PT(0.215, 0.82, 0.015), PT(-0.215, 0.82, 0.015), pN, [1, 1, 1], 1, [0, 0, 1, 0, 1, 1, 0, 1]);
-      batch(null, 0);
-      // 屏下按键指示灯（随操纵状态点亮的 4 枚小灯）
-      var btnCols = [[0.20, 0.92, 0.42], [1.00, 0.76, 0.24], [1.00, 0.30, 0.24], [0.40, 0.72, 1.00]];
-      for (i1 = 0; i1 < 4; i1++) {
-        var bx0 = -0.15 + i1 * 0.08;
-        qN(PT(bx0, 0.875, 0.012), PT(bx0 + 0.05, 0.875, 0.012), PT(bx0 + 0.05, 0.915, 0.012), PT(bx0, 0.915, 0.012), pN, btnCols[i1]);
-      }
-      // 牵引/制动手柄（台面两侧，横屏可见）
-      var lever = function (lx, knob) {
-        boxAt(0, lx - 0.085, lx + 0.085, 1.70, 1.79, 0.52, 0.70, [0.09, 0.10, 0.12], 'lrtbk');
-        bar3([lx, 1.77, 0.60], [lx, 2.02, 0.50], 0.024, [0.17, 0.18, 0.21]);
-        boxAt(0, lx - 0.04, lx + 0.04, 2.00, 2.09, 0.46, 0.56, knob, 'lrtbk');
-      };
-      lever(0.58, [0.20, 0.85, 0.45]);
-      lever(-0.58, [0.95, 0.55, 0.15]);
-      // 台面小物
-      boxAt(0, 0.78, 0.96, 1.70, 1.725, 0.62, 0.78, [0.82, 0.84, 0.87], 'lrtbk');
-      boxAt(0, -0.95, -0.77, 1.70, 1.78, 0.62, 0.80, [0.14, 0.15, 0.18], 'lrtbk');
-    };
-
-    /* ---------- 车站 ---------- */
-    var buildStation = function (kk, sK) {
-      var dA = Math.max(sK - PL, D_MIN - 6), dB = Math.min(sK + PL, D_MAX + 6);
-      if (dB - dA < 10) return;
-      var elev = elevAtArc(st, clamp(sa[kk], 0, gL.total));
-      var opt = stationSignOpts({ cityId: st.cityId, line: st.line, dir: dir }, kk);
-      var btex = ensureTex(gl, 'b' + kk, 640, 320, (function (oo) { return function (c, w, h) { drawBoard(c, w, h, st.cityId, oo); }; })(opt));
-      var stex = ensureTex(gl, 's' + kk, 1024, 96, (function (oo) { return function (c, w, h) { drawStrip(c, w, h, st.cityId, oo); }; })(opt));
-      var paxOpen = st.doorOpen && kk === st.nextStop;
-      var ceilY = elev ? 5.02 : 5.30, seg = 3.0, dd, de3;
-      var dp, dpil, dl;
-      // 站台地面（贴图）
-      batch(T.floor.tex, 0);
-      for (dd = dA; dd < dB - 0.01; dd += seg) {
-        de3 = Math.min(dB, dd + seg);
-        qN(P(dd, PLXD, PLAT_Y), P(de3, PLXD, PLAT_Y), P(de3, WALL_X, PLAT_Y), P(dd, WALL_X, PLAT_Y), [0, 1, 0], elev ? [1, 1, 1] : [0.97, 0.97, 0.98], 1,
-          [0, dd / 2.4, 0, de3 / 2.4, (WALL_X - PLXD) / 2.4, de3 / 2.4, (WALL_X - PLXD) / 2.4, dd / 2.4]);
-      }
-      batch(null, 0);
-      // 站台边缘 / 警示带 / 盲道 / 屏蔽门顶梁
-      for (dd = dA; dd < dB - 0.01; dd += seg) {
-        de3 = Math.min(dB, dd + seg);
-        vqX(dd, de3, PLXD, 0, PLAT_Y, C.platFace, -1);
-        stripX(dd, de3, 2.36, 2.74, PLAT_Y + 0.008, C.yellow);
-        stripX(dd, de3, 4.05, 4.45, PLAT_Y + 0.008, [0.84, 0.68, 0.24]);
-        vqX(dd, de3, 2.36, 2.75, 3.15, [0.24, 0.27, 0.32], -1);
-        qN(P(dd, 2.36, 2.75), P(de3, 2.36, 2.75), P(de3, 2.60, 2.75), P(dd, 2.60, 2.75), [0, -1, 0], [0.20, 0.22, 0.26]);
-        qN(P(dd, 2.36, 3.15), P(de3, 2.36, 3.15), P(de3, 2.60, 3.15), P(dd, 2.60, 3.15), [0, 1, 0], [0.30, 0.33, 0.38]);
-        // 屏蔽门上下横档
-        vqX(dd, de3, 2.41, PLAT_Y + 0.02, PLAT_Y + 0.10, [0.30, 0.33, 0.38], -1);
-        vqX(dd, de3, 2.41, 2.66, 2.75, [0.30, 0.33, 0.38], -1);
-      }
-      // 屏蔽门立柱
-      for (dp = Math.ceil((dA - sK) / 2.25) * 2.25 + sK; dp <= dB; dp += 2.25) {
-        boxAt(latAt(dp), 2.37, 2.46, PLAT_Y, 2.75, -dp - 0.035, -dp + 0.035, [0.26, 0.29, 0.34], 'lrkb');
-      }
-      // 站台立柱
-      var pilX = elev ? 8.9 : 6.6;
-      for (dpil = Math.ceil((dA - sK) / 9) * 9 + sK; dpil <= dB; dpil += 9) {
-        var lpl = latAt(dpil);
-        if (elev) {
-          boxAt(lpl, pilX - 0.24, pilX + 0.24, PLAT_Y, ceilY, -dpil - 0.24, -dpil + 0.24, [0.82, 0.84, 0.86], 'lrkb');
-        } else {
-          boxAt(lpl, pilX - 0.28, pilX + 0.28, PLAT_Y, ceilY, -dpil - 0.28, -dpil + 0.28, [0.84, 0.85, 0.87], 'lrkb');
-          boxAt(lpl, pilX - 0.30, pilX + 0.30, ceilY - 0.62, ceilY - 0.30, -dpil - 0.30, -dpil + 0.30, lcRgb, 'lrkb');
-          boxAt(lpl, pilX - 0.31, pilX + 0.31, PLAT_Y, PLAT_Y + 0.22, -dpil - 0.31, -dpil + 0.31, [0.34, 0.36, 0.39], 'lrkb');
-        }
-      }
-      // 吊顶 / 雨棚 / 灯带
-      for (dd = dA; dd < dB - 0.01; dd += seg) {
-        de3 = Math.min(dB, dd + seg);
-        if (!elev) {
-          qN(P(dd, -4.3, ceilY), P(de3, -4.3, ceilY), P(de3, WALL_X, ceilY), P(dd, WALL_X, ceilY), [0, -1, 0], C.ceil);
-        } else {
-          qN(P(dd, 1.9, 5.04), P(de3, 1.9, 5.04), P(de3, 10.0, 5.04), P(dd, 10.0, 5.04), [0, -1, 0], [0.72, 0.74, 0.77]);
-          qN(P(dd, 1.9, 5.22), P(de3, 1.9, 5.22), P(de3, 10.0, 5.22), P(dd, 10.0, 5.22), [0, 1, 0], [0.84, 0.86, 0.88]);
-          vqX(dd, de3, 1.9, 5.04, 5.22, [0.78, 0.80, 0.83], -1);
-          vqX(dd, de3, 10.0, 5.04, 5.22, [0.78, 0.80, 0.83], 1);
-        }
-      }
-      var lampRows = elev ? [[3.2, 5.2], [6.6, 8.6]] : [[3.0, 5.0], [6.6, 8.6], [-2.4, -1.0]];
-      for (dl = Math.ceil((dA - sK) / 6) * 6 + sK; dl <= dB - 1; dl += 6) {
-        var llx = latAt(dl), lz0 = -dl - 1.5, lz1 = -dl + 1.5;
-        for (var li = 0; li < lampRows.length; li++) {
-          qN([llx + lampRows[li][0], ceilY - 0.03, lz1], [llx + lampRows[li][1], ceilY - 0.03, lz1], [llx + lampRows[li][1], ceilY - 0.03, lz0], [llx + lampRows[li][0], ceilY - 0.03, lz0], [0, 0, 0], C.lampCool);
-        }
-      }
-      // 墙面贴图
-      if (!elev) {
-        batch(T.wallS.tex, 0);
-        for (dd = dA; dd < dB - 0.01; dd += seg) {
-          de3 = Math.min(dB, dd + seg);
-          qN(P(dd, -4.3, 0), P(de3, -4.3, 0), P(de3, -4.3, ceilY), P(dd, -4.3, ceilY), [1, 0, 0], [1, 1, 1], 1,
-            [dd / 2.4, ceilY / 2.4, de3 / 2.4, ceilY / 2.4, de3 / 2.4, 0, dd / 2.4, 0]);
-          qN(P(dd, WALL_X, PLAT_Y), P(de3, WALL_X, PLAT_Y), P(de3, WALL_X, ceilY), P(dd, WALL_X, ceilY), [-1, 0, 0], [1, 1, 1], 1,
-            [-dd / 2.4, (ceilY - PLAT_Y) / 2.4, -de3 / 2.4, (ceilY - PLAT_Y) / 2.4, -de3 / 2.4, 0, -dd / 2.4, 0]);
-        }
-        batch(null, 0);
-        for (dd = dA; dd < dB - 0.01; dd += seg) {
-          de3 = Math.min(dB, dd + seg);
-          vqX(dd, de3, -4.28, 0, 0.36, [0.34, 0.36, 0.40], 1);
-          vqX(dd, de3, -4.27, 2.50, 2.86, lcRgb, 1);
-          vqX(dd, de3, WALL_X - 0.02, PLAT_Y, PLAT_Y + 0.30, [0.34, 0.36, 0.40], -1);
-          vqX(dd, de3, WALL_X - 0.03, 2.46, 2.82, lcRgb, -1);
-        }
-      } else {
-        for (dd = dA; dd < dB - 0.01; dd += seg) {
-          de3 = Math.min(dB, dd + seg);
-          vqX(dd, de3, WALL_X - 0.05, PLAT_Y, PLAT_Y + 0.55, [0.74, 0.76, 0.79], -1);
-          stripX(dd, de3, WALL_X - 0.16, WALL_X + 0.02, PLAT_Y + 0.60, [0.78, 0.80, 0.83]);
-        }
-      }
-      // 左侧墙大站牌 + 广告灯箱
-      if (!elev) {
-        var bd0 = Math.max(sK - 2.4, dA + 1), bd1 = Math.min(sK + 2.4, dB - 1);
-        if (bd1 - bd0 > 2) {
-          vqX(bd0 - 0.10, bd1 + 0.10, -4.25, 1.25, 3.65, [0.14, 0.16, 0.19], 1);
-          batch(btex.tex, 0);
-          qN(P(bd0, -4.22, 1.35), P(bd1, -4.22, 1.35), P(bd1, -4.22, 3.55), P(bd0, -4.22, 3.55), [1, 0, 0], [1.15, 1.15, 1.15], 1, [0, 1, 1, 1, 1, 0, 0, 0]);
-        }
-        var adOffs = [-44, -30, 30, 44];
-        for (var ai = 0; ai < adOffs.length; ai++) {
-          var ac = sK + adOffs[ai], a0 = Math.max(ac - 1.6, dA + 0.5), a1 = Math.min(ac + 1.6, dB - 0.5);
-          if (a1 - a0 < 2.4) continue;
-          vqX(a0 - 0.08, a1 + 0.08, -4.25, 1.42, 3.18, [0.14, 0.16, 0.19], 1);
-          batch(T.ad[(kk + ai) % 4].tex, 0);
-          qN(P(a0, -4.22, 1.50), P(a1, -4.22, 1.50), P(a1, -4.22, 3.10), P(a0, -4.22, 3.10), [1, 0, 0], [1.22, 1.22, 1.22], 1, [0, 1, 1, 1, 1, 0, 0, 0]);
-        }
-        // 背墙广告灯箱
-        var adB = [-40, -26, 26, 40];
-        for (ai = 0; ai < adB.length; ai++) {
-          var bc = sK + adB[ai], c0 = Math.max(bc - 1.6, dA + 0.5), c1 = Math.min(bc + 1.6, dB - 0.5);
-          if (c1 - c0 < 2.4) continue;
-          vqX(c0 - 0.08, c1 + 0.08, WALL_X - 0.04, 1.42, 3.18, [0.14, 0.16, 0.19], -1);
-          batch(T.ad[(kk + ai + 2) % 4].tex, 0);
-          qN(P(c0, WALL_X - 0.08, 1.50), P(c1, WALL_X - 0.08, 1.50), P(c1, WALL_X - 0.08, 3.10), P(c0, WALL_X - 0.08, 3.10), [-1, 0, 0], [1.22, 1.22, 1.22], 1, [1, 1, 0, 1, 0, 0, 1, 0]);
-        }
-        batch(null, 0);
-      } else {
-        // 高架站：独立灯箱广告
-        var adE = [-36, -12, 12, 36];
-        for (var aei = 0; aei < 4; aei++) {
-          var ec = sK + adE[aei], e0 = Math.max(ec - 1.2, dA + 1), e1 = Math.min(ec + 1.2, dB - 1);
-          if (e1 - e0 < 2.0) continue;
-          batch(T.ad[(kk + aei) % 4].tex, 0);
-          qN(P(e0, 8.4, 1.45), P(e1, 8.4, 1.45), P(e1, 8.4, 2.65), P(e0, 8.4, 2.65), [-1, 0, 0], [1.22, 1.22, 1.22], 1, [1, 1, 0, 1, 0, 0, 1, 0]);
-          boxAt(latAt(ec), 8.42, 8.52, 1.05, 2.95, -ec - 0.95, -ec + 0.95, [0.30, 0.33, 0.37], 'lrtbk');
-          batch(null, 0);
-        }
-      }
-      // 屏蔽门上方站名条带（灯箱贴图）
-      batch(stex.tex, 0);
-      for (var sA0 = sK - 50; sA0 < sK + 58; sA0 += 10) {
-        var sA = Math.max(sA0, dA + 0.5), sB = Math.min(sA0 + 8, dB - 0.5);
-        if (sB - sA < 2) continue;
-        qN(P(sA, 2.44, 3.20), P(sB, 2.44, 3.20), P(sB, 2.44, 3.94), P(sA, 2.44, 3.94), [-1, 0, 0], [1.18, 1.18, 1.18], 1, [1, 1, 0, 1, 0, 0, 1, 0]);
-      }
-      batch(null, 0);
-      // 悬挂式大站名牌（停车点前 18m，横跨轨道）
-      var dBn = sK + 18;
-      if (dBn > D_MIN + 4 && dBn < D_MAX - 4) {
-        var lBn = latAt(dBn), zBn = -dBn;
-        batch(btex.tex, 0);
-        qN([lBn - 2.0, 2.70, zBn + 0.06], [lBn + 2.4, 2.70, zBn + 0.06], [lBn + 2.4, 4.90, zBn + 0.06], [lBn - 2.0, 4.90, zBn + 0.06], [0, 0, 1], [1.1, 1.1, 1.1], 1, [0, 1, 1, 1, 1, 0, 0, 0]);
-        batch(null, 0);
-        boxAt(lBn, -2.10, 2.50, 4.86, 4.98, zBn - 0.02, zBn + 0.10, [0.08, 0.10, 0.13], 'bk');
-        boxAt(lBn, -2.10, 2.50, 2.62, 2.74, zBn - 0.02, zBn + 0.10, [0.08, 0.10, 0.13], 'bk');
-        bar3([lBn - 1.6, 4.90, zBn + 0.04], [lBn - 1.6, ceilY, zBn + 0.04], 0.03, [0.20, 0.22, 0.26]);
-        bar3([lBn + 2.0, 4.90, zBn + 0.04], [lBn + 2.0, ceilY, zBn + 0.04], 0.03, [0.20, 0.22, 0.26]);
-      }
-      // 座椅 / 垃圾桶（3D 小件）
-      if (!elev) {
-        for (var bo = -30; bo <= 30; bo += 20) {
-          var bd = sK + bo; if (bd < dA + 3 || bd > dB - 3) continue;
-          var lbd = latAt(bd);
-          boxAt(lbd, WALL_X - 0.62, WALL_X - 0.10, PLAT_Y + 0.40, PLAT_Y + 0.48, -bd - 1.1, -bd + 1.1, C.wood, 'lrtbdk');
-          boxAt(lbd, WALL_X - 0.60, WALL_X - 0.54, PLAT_Y, PLAT_Y + 0.40, -bd - 1.0, -bd - 0.92, [0.30, 0.32, 0.35], 'lrkb');
-          boxAt(lbd, WALL_X - 0.60, WALL_X - 0.54, PLAT_Y, PLAT_Y + 0.40, -bd + 0.92, -bd + 1.0, [0.30, 0.32, 0.35], 'lrkb');
-        }
-        for (var to = -18; to <= 36; to += 27) {
-          var td = sK + to; if (td < dA + 3 || td > dB - 3) continue;
-          boxAt(latAt(td), 6.95, 7.35, PLAT_Y, PLAT_Y + 0.85, -td - 0.20, -td + 0.20, [0.28, 0.32, 0.36], 'lrtbk');
-          boxAt(latAt(td), 6.93, 7.37, PLAT_Y + 0.85, PLAT_Y + 0.93, -td - 0.22, -td + 0.22, [0.42, 0.46, 0.50], 'lrtbk');
-        }
-      }
-      // 3D 乘客
-      var camD = view === 'cab' ? 0 : -cam.eye[2];
-      if (Math.abs(sK - camD) < 200) {
-        var arr = paxData(st, kk);
-        for (var pi = 0; pi < arr.length; pi++) {
-          var p = arr[pi], pd = sK + p.d;
-          if (pd < D_MIN + 4 || pd > D_MAX - 4) continue;
-          var lxp = latAt(pd), pz = -pd, h = p.h, y0 = PLAT_Y, x0 = p.x;
-          var coat = PAX_COAT[p.c], pants = PAX_PANTS[p.p], skin = PAX_SKIN[p.pc], hair = PAX_HAIR[p.pc];
-          boxAt(lxp, x0 - 0.13, x0 - 0.015, y0, y0 + 0.86 * h, pz - 0.07, pz + 0.07, pants, 'lrkb');
-          boxAt(lxp, x0 + 0.015, x0 + 0.13, y0, y0 + 0.86 * h, pz - 0.07, pz + 0.07, pants, 'lrkb');
-          boxAt(lxp, x0 - 0.14, x0 - 0.01, y0, y0 + 0.07, pz - 0.11, pz + 0.08, [0.07, 0.07, 0.08], 'lrtbk');
-          boxAt(lxp, x0 + 0.01, x0 + 0.14, y0, y0 + 0.07, pz - 0.11, pz + 0.08, [0.07, 0.07, 0.08], 'lrtbk');
-          boxAt(lxp, x0 - 0.19, x0 + 0.19, y0 + 0.84 * h, y0 + 1.42 * h, pz - 0.11, pz + 0.11, coat, 'lrtbk');
-          boxAt(lxp, x0 - 0.255, x0 - 0.185, y0 + 0.90 * h, y0 + 1.40 * h, pz - 0.07, pz + 0.07, coat, 'lrkb');
-          boxAt(lxp, x0 + 0.185, x0 + 0.255, y0 + 0.90 * h, y0 + 1.40 * h, pz - 0.07, pz + 0.07, coat, 'lrkb');
-          boxAt(lxp, x0 - 0.085, x0 + 0.085, y0 + 1.45 * h, y0 + 1.63 * h, pz - 0.085, pz + 0.085, skin, 'lrtbk');
-          boxAt(lxp, x0 - 0.095, x0 + 0.095, y0 + 1.60 * h, y0 + 1.68 * h, pz - 0.095, pz + 0.095, hair, 'lrtbk');
-          if (p.bag) boxAt(lxp, x0 + 0.19, x0 + 0.26, y0 + 0.95 * h, y0 + 1.35 * h, pz - 0.10, pz + 0.10, [0.25, 0.27, 0.32], 'lrtbk');
-        }
-      }
-      void paxOpen;
-    };
-
-    /* ---------- 逐段分类 ---------- */
-    var segs = [];
-    for (i = 0; i < NSEG; i++) {
-      var d0 = D_MIN + i * STEP_M, d1 = d0 + STEP_M, mid = d0 + 2.5;
-      var eM = elevAtArc(st, clamp(arc + dir * mid / 1000, 0, gL.total));
-      var kSt = staAt(mid);
-      segs.push({ d0: d0, d1: d1, kind: kSt >= 0 ? 'st' : (eM ? 'elev' : tKind), st: kSt, tint: tintTun(mid) });
+  /** 构建 40 m 世界几何分块（静态缓存，仅随行进新进入视野时生成） */
+  function buildChunk(cx, ci) {
+    var st = cx.st, sp = cx.sp, T = cx.T, tKind = cx.tKind, overhead = cx.overhead, lcRgb = cx.lcRgb, dir = cx.dir, stopM = cx.stopM, nSt = cx.nSt;
+    var gl = st.G.gl;
+    var a0 = ci * CHUNK, a1 = a0 + CHUNK;
+    spRaw(sp, a0 + CHUNK * 0.5, _sr);
+    var ox = _sr[0], oz = -_sr[1];
+    G_SP = sp; G_OX = ox; G_OZ = oz; G_DIR = dir;
+    vp = 0; batches = []; curB = null; mat(0, 8); batch(null, 0);
+    var lights = [];
+    function addL(s, dx, y, col, size, inten) { var p = PW(s, dx, y); lights.push({ x: p[0], y: p[1], z: p[2], r: col[0], g: col[1], b: col[2], s: size, a: inten }); }
+    function staAtM(s) {
+      var lo = 0, hi = nSt - 1;
+      while (lo <= hi) { var m = (lo + hi) >> 1, v = stopM[m]; if (Math.abs(s - v) <= PL) return m; if (s < v) hi = m - 1; else lo = m + 1; }
+      return -1;
+    }
+    function elevM(s) { return elevAtArc(st, clamp(s / 1000, 0, st.gL.total)); }
+    function zoneM(s) { return staAtM(s) >= 0 ? 'st' : (elevM(s) ? 'elev' : tKind); }
+    function tintM(s) { var ph = s / 8; ph -= Math.floor(ph); var b = 0.72 + 0.28 * Math.pow(Math.cos((ph - 0.5) * Math.PI), 2); return [b, b, b]; }
+    var cells = [], s0, s1, i, j, k;
+    for (s0 = a0; s0 < a1 - 1e-6; s0 += STEP_M) {
+      s1 = Math.min(a1, s0 + STEP_M);
+      var mid = (s0 + s1) / 2, kSt = staAtM(mid);
+      cells.push({ s0: s0, s1: s1, kind: kSt >= 0 ? 'st' : (elevM(mid) ? 'elev' : tKind), st: kSt, tint: tintM(mid) });
     }
 
-    /* ---------- 轨道板（贴图） ---------- */
-    batch(T.track.tex, 0);
-    for (i = 0; i < NSEG; i++) {
-      var sg = segs[i], ta = sg.d0, tb = sg.d1;
-      var tk = sg.kind === 'elev' ? [1.04, 1.04, 1.05] : (sg.kind === 'st' ? [1.06, 1.06, 1.06] : sg.tint);
-      qN(P(ta, -1.75, 0.004), P(tb, -1.75, 0.004), P(tb, 1.75, 0.004), P(ta, 1.75, 0.004), [0, 1, 0], tk, 1,
-        [0, ta / 2.4, 0, tb / 2.4, 1, tb / 2.4, 1, ta / 2.4]);
+    /* ---------- 道床贴图 ---------- */
+    batch(T.track.tex, 0); mat(0.16, 18);
+    for (i = 0; i < cells.length; i++) {
+      var c = cells[i], ta = c.s0, tb = c.s1;
+      var tk = c.kind === 'elev' ? [1.04, 1.04, 1.05] : (c.kind === 'st' ? [1.06, 1.06, 1.06] : c.tint);
+      qN(PW(ta, -1.75, 0.004), PW(tb, -1.75, 0.004), PW(tb, 1.75, 0.004), PW(ta, 1.75, 0.004), [0, 1, 0], tk, 1, [0, ta / 2.4, 0, tb / 2.4, 1, tb / 2.4, 1, ta / 2.4]);
     }
+    mat(0, 8);
 
-    /* ---------- 隧道壁（贴图） ---------- */
+    /* ---------- 隧道壁贴图 ---------- */
     if (tKind === 'circle') {
-      batch(T.tun.tex, 0);
-      var NTH = 16, TH0 = -32 * Math.PI / 180, TH1 = 212 * Math.PI / 180;
-      for (i = 0; i < NSEG; i++) {
-        var sc = segs[i]; if (sc.kind !== 'circle') continue;
-        var sa2 = sc.d0, sb2 = sc.d1;
+      batch(T.tun.tex, 0); mat(0.05, 12);
+      var NTH = 12, TH0 = -28 * Math.PI / 180, TH1 = 208 * Math.PI / 180;
+      for (i = 0; i < cells.length; i++) {
+        var cc = cells[i]; if (cc.kind !== 'circle') continue;
         for (j = 0; j < NTH; j++) {
-          var t0 = TH0 + (TH1 - TH0) * j / NTH, t1 = TH0 + (TH1 - TH0) * (j + 1) / NTH;
-          var cx0 = Math.cos(t0) * TUN_R, cy0 = TUN_YC + Math.sin(t0) * TUN_R;
-          var cx1 = Math.cos(t1) * TUN_R, cy1 = TUN_YC + Math.sin(t1) * TUN_R;
+          var t0 = TH0 + (TH1 - TH0) * j / NTH, t1 = TH0 + (TH1 - TH0) * (j + 1) / NTH, tm = (t0 + t1) / 2;
+          var cx0 = Math.cos(t0) * TUN_R, cy0 = TUN_YC + Math.sin(t0) * TUN_R, cx1 = Math.cos(t1) * TUN_R, cy1 = TUN_YC + Math.sin(t1) * TUN_R;
           var uu0 = TUN_R * (t0 - TH0) / 2.0, uu1 = TUN_R * (t1 - TH0) / 2.0;
-          qN(P(sa2, cx0, cy0), P(sb2, cx0, cy0), P(sb2, cx1, cy1), P(sa2, cx1, cy1), [-Math.cos((t0 + t1) / 2), -Math.sin((t0 + t1) / 2), 0], sc.tint, 1,
-            [uu0, sa2 / 2.4, uu0, sb2 / 2.4, uu1, sb2 / 2.4, uu1, sa2 / 2.4]);
+          qN(PW(cc.s0, cx0, cy0), PW(cc.s1, cx0, cy0), PW(cc.s1, cx1, cy1), PW(cc.s0, cx1, cy1), NW((cc.s0 + cc.s1) * 0.5, -Math.cos(tm), -Math.sin(tm)), cc.tint, 1,
+            [uu0, cc.s0 / 2.4, uu0, cc.s1 / 2.4, uu1, cc.s1 / 2.4, uu1, cc.s0 / 2.4]);
         }
       }
+      mat(0, 8);
     } else {
-      batch(T.wallT.tex, 0);
-      for (i = 0; i < NSEG; i++) {
-        var sbo = segs[i]; if (sbo.kind !== 'box') continue;
-        var wA = sbo.d0, wB = sbo.d1, tvv = sbo.tint, vTop = 0, vBot = BOX_H / 2.4;
-        qN(P(wA, BOX_HX, 0), P(wB, BOX_HX, 0), P(wB, BOX_HX, BOX_H), P(wA, BOX_HX, BOX_H), [-1, 0, 0], tvv, 1,
+      batch(T.wallT.tex, 0); mat(0.05, 12);
+      for (i = 0; i < cells.length; i++) {
+        var cb0 = cells[i]; if (cb0.kind !== 'box') continue;
+        var wA = cb0.s0, wB = cb0.s1, tvv = cb0.tint, vTop = 0, vBot = BOX_H / 2.4;
+        qN(PW(wA, BOX_HX, 0), PW(wB, BOX_HX, 0), PW(wB, BOX_HX, BOX_H), PW(wA, BOX_HX, BOX_H), NW((wA + wB) * 0.5, -1, 0), tvv, 1,
           [-wA / 2.4, vBot, -wB / 2.4, vBot, -wB / 2.4, vTop, -wA / 2.4, vTop]);
-        qN(P(wA, -BOX_HX, 0), P(wB, -BOX_HX, 0), P(wB, -BOX_HX, BOX_H), P(wA, -BOX_HX, BOX_H), [1, 0, 0], tvv, 1,
+        qN(PW(wA, -BOX_HX, 0), PW(wB, -BOX_HX, 0), PW(wB, -BOX_HX, BOX_H), PW(wA, -BOX_HX, BOX_H), NW((wA + wB) * 0.5, 1, 0), tvv, 1,
           [wA / 2.4, vBot, wB / 2.4, vBot, wB / 2.4, vTop, wA / 2.4, vTop]);
       }
+      mat(0, 8);
     }
 
-    /* ---------- 实心几何：轨道、隧道、高架 ---------- */
+    /* ---------- 实心几何：道床、钢轨、隧道、高架 ---------- */
     batch(null, 0);
-    for (i = 0; i < NSEG; i++) {
-      var s2 = segs[i], da = s2.d0, db = s2.d1, kd = s2.kind, tv2 = s2.tint;
-      // 道床肩部
+    for (i = 0; i < cells.length; i++) {
+      var cs = cells[i], da = cs.s0, db = cs.s1, kd = cs.kind, tv2 = cs.tint;
       stripX(da, db, -2.35, -1.75, 0.0, kd === 'elev' ? C.concreteL : C.concreteD);
       stripX(da, db, 1.75, 2.35, 0.0, kd === 'elev' ? C.concreteL : C.concreteD);
-      vqX(da, db, -2.35, -0.22, 0, C.concreteD, 1);
-      vqX(da, db, 2.35, -0.22, 0, C.concreteD, -1);
-      // 钢轨
+      qX(da, db, -2.35, -0.22, 0, 1, C.concreteD, 1);
+      qX(da, db, 2.35, -0.22, 0, -1, C.concreteD, 1);
+      // 钢轨（高光轨顶）
+      mat(0.85, 48);
       for (var rgs = -1; rgs <= 1; rgs += 2) {
         var xc = rgs * 0.7175;
-        qN(P(da, xc - 0.036, 0.128), P(db, xc - 0.036, 0.128), P(db, xc + 0.036, 0.128), P(da, xc + 0.036, 0.128), [0, 1, 0], C.railTop);
+        qN(PW(da, xc - 0.036, 0.128), PW(db, xc - 0.036, 0.128), PW(db, xc + 0.036, 0.128), PW(da, xc + 0.036, 0.128), [0, 1, 0], C.railTop);
+      }
+      mat(0.30, 22);
+      for (rgs = -1; rgs <= 1; rgs += 2) {
+        xc = rgs * 0.7175;
         var rside = (kd === 'circle' || kd === 'box') ? [C.railSide[0] * 0.8, C.railSide[1] * 0.8, C.railSide[2] * 0.8] : C.railSide;
-        vqX(da, db, xc - 0.036, 0.0, 0.128, rside, -1);
-        vqX(da, db, xc + 0.036, 0.0, 0.128, rside, 1);
+        qX(da, db, xc - 0.036, 0.0, 0.128, -1, rside, 1);
+        qX(da, db, xc + 0.036, 0.0, 0.128, 1, rside, 1);
       }
-      // 第三轨（无架空接触网的城市）
-      if (!overhead) {
-        stripX(da, db, 1.30, 1.44, 0.44, [0.46, 0.42, 0.34]);
-        vqX(da, db, 1.30, 0.30, 0.44, [0.30, 0.28, 0.25], -1);
-      }
-      // 接触网导线
+      mat(0, 8);
+      if (!overhead) { mat(0.55, 30); stripX(da, db, 1.30, 1.44, 0.44, [0.46, 0.42, 0.34]); mat(0, 8); qX(da, db, 1.30, 0.30, 0.44, -1, [0.30, 0.28, 0.25], 1); }
       if (overhead) {
         var wy = kd === 'circle' ? 3.90 : (kd === 'box' ? 4.85 : 4.72);
         stripX(da, db, -0.03, 0.03, wy, [0.10, 0.10, 0.12]);
         if (kd === 'box') stripX(da, db, -0.06, 0.06, wy + 0.22, [0.52, 0.55, 0.58]);
       }
       if (kd === 'circle') {
-        // 检修道 / 黄线 / 扶手 / 电缆支架
         stripX(da, db, -2.64, -1.55, 0.24, [0.58 * tv2[0], 0.60 * tv2[1], 0.62 * tv2[2]]);
-        vqX(da, db, -1.55, 0, 0.24, [0.48, 0.50, 0.52], 1);
+        qX(da, db, -1.55, 0, 0.24, 1, [0.48, 0.50, 0.52], 1);
         stripX(da, db, -1.96, -1.74, 0.246, [C.yellow[0] * tv2[0], C.yellow[1] * tv2[1], C.yellow[2] * tv2[2]]);
         stripX(da, db, -1.70, -1.62, 1.14, C.yellow);
-        vqX(da, db, -1.62, 1.12, 1.16, C.yellow, 1);
+        qX(da, db, -1.62, 1.12, 1.16, 1, C.yellow, 1);
         stripX(da, db, 1.95, 2.62, 0.18, [0.50 * tv2[0], 0.52 * tv2[1], 0.54 * tv2[2]]);
-        vqX(da, db, 1.95, 0, 0.18, [0.42, 0.44, 0.46], -1);
-        vqX(da, db, -2.42, 1.30, 1.48, [0.30, 0.31, 0.34], 1);
+        qX(da, db, 1.95, 0, 0.18, -1, [0.42, 0.44, 0.46], 1);
+        qX(da, db, -2.42, 1.30, 1.48, 1, [0.30, 0.31, 0.34], 1);
         stripX(da, db, -2.60, -2.42, 1.48, [0.38, 0.39, 0.42]);
-        vqX(da, db, -2.42, 1.70, 1.84, [0.30, 0.31, 0.34], 1);
+        qX(da, db, -2.42, 1.70, 1.84, 1, [0.30, 0.31, 0.34], 1);
         stripX(da, db, -2.60, -2.42, 1.84, [0.38, 0.39, 0.42]);
         stripX(da, db, 2.28, 2.36, 2.55, [0.42, 0.38, 0.34]);
       } else if (kd === 'box') {
-        // 顶板 / 墙裙 / 腰线 / 检修道 / 电缆槽
-        qN(P(da, -BOX_HX, BOX_H), P(db, -BOX_HX, BOX_H), P(db, BOX_HX, BOX_H), P(da, BOX_HX, BOX_H), [0, -1, 0], [0.38, 0.40, 0.43]);
-        vqX(da, db, -BOX_HX + 0.02, 0, 0.42, [0.42, 0.44, 0.47], 1);
-        vqX(da, db, BOX_HX - 0.02, 0, 0.42, [0.42, 0.44, 0.47], -1);
-        vqX(da, db, -BOX_HX + 0.03, 1.20, 1.36, [0.82 * tv2[0], 0.84 * tv2[1], 0.86 * tv2[2]], 1);
-        vqX(da, db, BOX_HX - 0.03, 1.20, 1.36, [0.82 * tv2[0], 0.84 * tv2[1], 0.86 * tv2[2]], -1);
+        qN(PW(da, -BOX_HX, BOX_H), PW(db, -BOX_HX, BOX_H), PW(db, BOX_HX, BOX_H), PW(da, BOX_HX, BOX_H), [0, -1, 0], [0.38, 0.40, 0.43]);
+        qX(da, db, -BOX_HX + 0.02, 0, 0.42, 1, [0.42, 0.44, 0.47], 1);
+        qX(da, db, BOX_HX - 0.02, 0, 0.42, -1, [0.42, 0.44, 0.47], 1);
+        qX(da, db, -BOX_HX + 0.03, 1.20, 1.36, 1, [0.82 * tv2[0], 0.84 * tv2[1], 0.86 * tv2[2]], 1);
+        qX(da, db, BOX_HX - 0.03, 1.20, 1.36, -1, [0.82 * tv2[0], 0.84 * tv2[1], 0.86 * tv2[2]], 1);
         stripX(da, db, -4.35, -2.90, 0.22, [0.58 * tv2[0], 0.60 * tv2[1], 0.62 * tv2[2]]);
-        vqX(da, db, -2.90, 0, 0.22, [0.48, 0.50, 0.52], 1);
+        qX(da, db, -2.90, 0, 0.22, 1, [0.48, 0.50, 0.52], 1);
         stripX(da, db, -3.30, -3.08, 0.226, [C.yellow[0] * tv2[0], C.yellow[1] * tv2[1], C.yellow[2] * tv2[2]]);
         stripX(da, db, -3.06, -2.98, 1.14, C.yellow);
-        vqX(da, db, -2.98, 1.12, 1.16, C.yellow, 1);
+        qX(da, db, -2.98, 1.12, 1.16, 1, C.yellow, 1);
         stripX(da, db, 3.0, 4.35, 0.12, [0.50 * tv2[0], 0.52 * tv2[1], 0.54 * tv2[2]]);
-        vqX(da, db, 3.0, 0, 0.12, [0.42, 0.44, 0.46], -1);
-        vqX(da, db, 4.28, 1.30, 1.52, [0.30, 0.31, 0.34], -1);
+        qX(da, db, 3.0, 0, 0.12, -1, [0.42, 0.44, 0.46], 1);
+        qX(da, db, 4.28, 1.30, 1.52, -1, [0.30, 0.31, 0.34], 1);
         stripX(da, db, 4.28, 4.50, 1.52, [0.38, 0.39, 0.42]);
       } else if (kd === 'elev') {
-        // 桥面 / 梁侧 / 护栏墙 / 压顶 / 声屏障立柱
         stripX(da, db, -4.9, -2.35, -0.02, C.concreteL);
         stripX(da, db, 2.35, 4.9, -0.02, C.concreteL);
-        vqX(da, db, -4.9, -0.95, -0.02, [0.55, 0.57, 0.60], -1);
-        vqX(da, db, 4.9, -0.95, -0.02, [0.55, 0.57, 0.60], 1);
-        vqX(da, db, -4.9, -0.02, 0.95, [0.70, 0.72, 0.75], -1);
-        vqX(da, db, -4.82, -0.02, 0.95, [0.66, 0.68, 0.71], 1);
+        qX(da, db, -4.9, -0.95, -0.02, -1, [0.55, 0.57, 0.60], 1);
+        qX(da, db, 4.9, -0.95, -0.02, 1, [0.55, 0.57, 0.60], 1);
+        qX(da, db, -4.9, -0.02, 0.95, -1, [0.70, 0.72, 0.75], 1);
+        qX(da, db, -4.82, -0.02, 0.95, 1, [0.66, 0.68, 0.71], 1);
         stripX(da, db, -4.92, -4.80, 1.00, [0.74, 0.76, 0.79]);
-        vqX(da, db, 4.9, -0.02, 0.95, [0.70, 0.72, 0.75], 1);
-        vqX(da, db, 4.82, -0.02, 0.95, [0.66, 0.68, 0.71], -1);
+        qX(da, db, 4.9, -0.02, 0.95, 1, [0.70, 0.72, 0.75], 1);
+        qX(da, db, 4.82, -0.02, 0.95, -1, [0.66, 0.68, 0.71], 1);
         stripX(da, db, 4.80, 4.92, 1.00, [0.74, 0.76, 0.79]);
-        boxAt(latAt(da), -5.02, -4.92, 0.95, 2.75, -da - 0.05, -da + 0.05, [0.42, 0.45, 0.49], 'lrk');
-        boxAt(latAt(da), 4.92, 5.02, 0.95, 2.75, -da - 0.05, -da + 0.05, [0.42, 0.45, 0.49], 'lrk');
+        mat(0.3, 24);
+        boxS(da + 2.5, 0.05, -5.02, -4.92, 0.95, 2.75, [0.42, 0.45, 0.49], 'lrk');
+        boxS(da + 2.5, 0.05, 4.92, 5.02, 0.95, 2.75, [0.42, 0.45, 0.49], 'lrk');
+        mat(0, 8);
       }
     }
 
-    /* ---------- 隧道附属：明挖柱梁 / 灯槽 / 壁灯 / 应急灯 / 信号机 ---------- */
-    var sRangeA = Math.min(sAt(D_MIN), sAt(D_MAX)), sRangeB = Math.max(sAt(D_MIN), sAt(D_MAX));
+    /* ---------- 隧道附属（明挖柱梁/灯槽/消防箱、盾构壁灯、应急灯、信号机） ---------- */
     if (tKind === 'box') {
-      var sG0 = Math.ceil((sRangeA - 9) / 9) * 9;
-      for (var sG = sG0; sG <= sRangeB + 9; sG += 9) {
-        var dG = dir * (sG - arc * 1000);
-        if (dG < D_MIN + 1 || dG > D_MAX - 1 || zoneAt(dG) !== 'box') continue;
-        var lg = latAt(dG), zg = -dG;
-        boxAt(lg, -BOX_HX, BOX_HX, 5.02, BOX_H, zg - 0.26, zg + 0.26, [0.47, 0.49, 0.52], 'bdk');
-        boxAt(lg, -BOX_HX, -3.60, 0, 5.02, zg - 0.27, zg + 0.27, [0.66, 0.68, 0.71], 'lrkb');
-        boxAt(lg, 3.60, BOX_HX, 0, 5.02, zg - 0.27, zg + 0.27, [0.66, 0.68, 0.71], 'lrkb');
-        boxAt(lg, -BOX_HX, -3.56, 0, 0.55, zg - 0.31, zg + 0.31, [0.28, 0.30, 0.33], 'lrkb');
-        boxAt(lg, 3.56, BOX_HX, 0, 0.55, zg - 0.31, zg + 0.31, [0.28, 0.30, 0.33], 'lrkb');
+      for (var sG = Math.ceil(a0 / 9) * 9; sG < a1; sG += 9) {
+        if (zoneM(sG) !== 'box') continue;
+        boxS(sG, 0.26, -BOX_HX, BOX_HX, 5.02, BOX_H, [0.47, 0.49, 0.52], 'bdk');
+        boxS(sG, 0.27, -BOX_HX, -3.60, 0, 5.02, [0.66, 0.68, 0.71], 'lrkb');
+        boxS(sG, 0.27, 3.60, BOX_HX, 0, 5.02, [0.66, 0.68, 0.71], 'lrkb');
+        boxS(sG, 0.31, -BOX_HX, -3.56, 0, 0.55, [0.28, 0.30, 0.33], 'lrkb');
+        boxS(sG, 0.31, 3.56, BOX_HX, 0, 0.55, [0.28, 0.30, 0.33], 'lrkb');
       }
-      for (var sL = Math.ceil((sRangeA - 6) / 6) * 6; sL <= sRangeB + 6; sL += 6) {
-        var dL = dir * (sL - arc * 1000);
-        if (dL < D_MIN || dL > D_MAX || zoneAt(dL) !== 'box') continue;
-        var ll = latAt(dL), zl = -dL;
+      for (var sL = Math.ceil(a0 / 6) * 6; sL < a1; sL += 6) {
+        if (zoneM(sL) !== 'box') continue;
         for (var lri = 0; lri < 2; lri++) {
           var lxo = lri ? 2.3 : -2.3;
-          qN([ll + lxo - 0.12, 5.0, zl + 1.4], [ll + lxo + 0.12, 5.0, zl + 1.4], [ll + lxo + 0.12, 5.0, zl - 1.4], [ll + lxo - 0.12, 5.0, zl - 1.4], [0, 0, 0], C.lamp);
+          qN(PW(sL - 1.4, lxo - 0.12, 5.0), PW(sL - 1.4, lxo + 0.12, 5.0), PW(sL + 1.4, lxo + 0.12, 5.0), PW(sL + 1.4, lxo - 0.12, 5.0), [0, 0, 0], C.lamp);
+          addL(sL, lxo, 4.92, [1.0, 0.93, 0.80], 0.85, 0.40);
         }
       }
-      // 消防栓箱（每 60m）
-      for (var sH = Math.ceil((sRangeA - 60) / 60) * 60 + 23; sH < sRangeB; sH += 60) {
-        var dH = dir * (sH - arc * 1000);
-        if (dH < D_MIN + 2 || dH > D_MAX - 2 || zoneAt(dH) !== 'box') continue;
-        boxAt(latAt(dH), 4.34, BOX_HX - 0.02, 0.92, 1.82, -dH - 0.42, -dH + 0.42, [0.62, 0.12, 0.10], 'lkd');
+      for (var sH = 23 + Math.ceil((a0 - 23) / 60) * 60; sH < a1; sH += 60) {
+        if (zoneM(sH) !== 'box') continue;
+        boxS(sH, 0.42, 4.34, BOX_HX - 0.02, 0.92, 1.82, [0.62, 0.12, 0.10], 'lk');
       }
     }
     if (tKind === 'circle') {
-      for (var sE = Math.ceil((sRangeA - 12) / 12) * 12 + 6; sE < sRangeB; sE += 12) {
-        var dE = dir * (sE - arc * 1000);
-        if (dE < D_MIN || dE > D_MAX || zoneAt(dE) !== 'circle') continue;
-        var lE = latAt(dE), zE = -dE;
-        var xw = Math.cos(52 * Math.PI / 180) * TUN_R, yw = TUN_YC + Math.sin(52 * Math.PI / 180) * TUN_R;
-        qN([lE - xw + 0.06, yw - 0.09, zE + 0.32], [lE - xw + 0.06, yw - 0.09, zE - 0.32], [lE - xw + 0.06, yw + 0.09, zE - 0.32], [lE - xw + 0.06, yw + 0.09, zE + 0.32], [0, 0, 0], C.lamp);
-        qN([lE + xw - 0.06, yw - 0.09, zE - 0.32], [lE + xw - 0.06, yw - 0.09, zE + 0.32], [lE + xw - 0.06, yw + 0.09, zE + 0.32], [lE + xw - 0.06, yw + 0.09, zE - 0.32], [0, 0, 0], C.lamp);
+      var xw = Math.cos(52 * Math.PI / 180) * TUN_R, yw = TUN_YC + Math.sin(52 * Math.PI / 180) * TUN_R;
+      for (var sE = 6 + Math.ceil((a0 - 6) / 12) * 12; sE < a1; sE += 12) {
+        if (zoneM(sE) !== 'circle') continue;
+        qN(PW(sE - 0.32, -xw + 0.06, yw - 0.09), PW(sE + 0.32, -xw + 0.06, yw - 0.09), PW(sE + 0.32, -xw + 0.06, yw + 0.09), PW(sE - 0.32, -xw + 0.06, yw + 0.09), [0, 0, 0], C.lamp);
+        qN(PW(sE + 0.32, xw - 0.06, yw - 0.09), PW(sE - 0.32, xw - 0.06, yw - 0.09), PW(sE - 0.32, xw - 0.06, yw + 0.09), PW(sE + 0.32, xw - 0.06, yw + 0.09), [0, 0, 0], C.lamp);
+        addL(sE, -xw + 0.14, yw, [1.0, 0.93, 0.78], 0.95, 0.55);
+        addL(sE + 3, xw - 0.14, yw, [1.0, 0.93, 0.78], 0.95, 0.55);
       }
     }
     if (tKind === 'circle' || tKind === 'box') {
-      // 应急疏散指示灯
-      for (var sG2 = Math.ceil((sRangeA - 48) / 48) * 48 + 18; sG2 < sRangeB; sG2 += 48) {
-        var dQ = dir * (sG2 - arc * 1000);
-        if (dQ < D_MIN + 1 || dQ > D_MAX - 1 || zoneAt(dQ) !== tKind) continue;
-        var lQ = latAt(dQ), zQ = -dQ, xq = tKind === 'circle' ? -2.80 : -BOX_HX + 0.05;
-        qN([lQ + xq, 1.42, zQ + 0.22], [lQ + xq, 1.42, zQ - 0.22], [lQ + xq, 1.62, zQ - 0.22], [lQ + xq, 1.62, zQ + 0.22], [0, 0, 0], C.exitG);
+      for (var sG2 = 18 + Math.ceil((a0 - 18) / 48) * 48; sG2 < a1; sG2 += 48) {
+        if (zoneM(sG2) !== tKind) continue;
+        var xq = tKind === 'circle' ? -2.80 : -BOX_HX + 0.05;
+        qN(PW(sG2 - 0.22, xq, 1.42), PW(sG2 + 0.22, xq, 1.42), PW(sG2 + 0.22, xq, 1.62), PW(sG2 - 0.22, xq, 1.62), [0, 0, 0], C.exitG);
+        addL(sG2, xq + 0.12, 1.52, [0.25, 0.95, 0.55], 0.5, 0.5);
       }
-      // 信号机（每 210m）
-      for (var sS = Math.ceil((sRangeA - 210) / 210) * 210 + 65; sS < sRangeB; sS += 210) {
-        var dS = dir * (sS - arc * 1000);
-        if (dS < D_MIN + 4 || dS > D_MAX - 4 || zoneAt(dS) !== tKind) continue;
-        var lS = latAt(dS), zS = -dS, sx = tKind === 'circle' ? 2.12 : 3.25;
-        boxAt(lS, sx, sx + 0.32, 1.62, 2.30, zS - 0.10, zS + 0.10, C.darker, 'lrtbd');
-        var isG = (Math.floor(sS / 210) % 2 === 0);
-        qN([lS + sx + 0.09, 2.02, zS + 0.12], [lS + sx + 0.23, 2.02, zS + 0.12], [lS + sx + 0.23, 2.16, zS + 0.12], [lS + sx + 0.09, 2.16, zS + 0.12], [0, 0, 0], isG ? C.green : [0.15, 0.15, 0.16]);
-        qN([lS + sx + 0.09, 1.74, zS + 0.12], [lS + sx + 0.23, 1.74, zS + 0.12], [lS + sx + 0.23, 1.88, zS + 0.12], [lS + sx + 0.09, 1.88, zS + 0.12], [0, 0, 0], isG ? [0.15, 0.15, 0.16] : C.red);
+      for (var sS = 65 + Math.ceil((a0 - 65) / 210) * 210; sS < a1; sS += 210) {
+        if (zoneM(sS) !== tKind) continue;
+        var sx = tKind === 'circle' ? 2.12 : 3.25, isG = (Math.floor(sS / 210) % 2 === 0);
+        boxS(sS, 0.10, sx, sx + 0.32, 1.62, 2.30, C.darker, 'lrtbd');
+        var sgn = FWn(sS);
+        qN(PW(sS + 0.10, sx + 0.09, 2.02), PW(sS + 0.10, sx + 0.23, 2.02), PW(sS + 0.10, sx + 0.23, 2.16), PW(sS + 0.10, sx + 0.09, 2.16), [0, 0, 0], isG ? C.green : [0.15, 0.15, 0.16]);
+        qN(PW(sS + 0.10, sx + 0.09, 1.74), PW(sS + 0.10, sx + 0.23, 1.74), PW(sS + 0.10, sx + 0.23, 1.88), PW(sS + 0.10, sx + 0.09, 1.88), [0, 0, 0], isG ? [0.15, 0.15, 0.16] : C.red);
+        addL(sS, sx + 0.16, isG ? 2.09 : 1.81, isG ? [0.25, 0.95, 0.45] : [1.0, 0.25, 0.18], 0.55, 0.62);
+        void sgn;
       }
     }
 
     /* ---------- 高架：桥墩、地面、接触网立柱 ---------- */
-    for (var sP = Math.ceil((sRangeA - 30) / 30) * 30 + 15; sP < sRangeB + 30; sP += 30) {
-      var dP = dir * (sP - arc * 1000);
-      if (dP < D_MIN + 1 || dP > D_MAX - 1 || zoneAt(dP) !== 'elev') continue;
-      var lP = latAt(dP), zP = -dP;
-      boxAt(lP, -0.9, 0.9, -10.5, -1.75, zP - 0.75, zP + 0.75, [0.58, 0.60, 0.62], 'lrbk');
-      boxAt(lP, -2.6, 2.6, -1.75, -0.95, zP - 0.62, zP + 0.62, [0.56, 0.58, 0.61], 'lrtbk');
-      qN([lP - 160, -10.5, zP + 16], [lP + 160, -10.5, zP + 16], [lP + 160, -10.5, zP - 16], [lP - 160, -10.5, zP - 16], [0, 1, 0], [0.30, 0.35, 0.30]);
+    for (var sP = 15 + Math.ceil((a0 - 15) / 30) * 30; sP < a1; sP += 30) {
+      if (zoneM(sP) !== 'elev') continue;
+      boxS(sP, 0.75, -0.9, 0.9, -10.5, -1.75, [0.58, 0.60, 0.62], 'lrkb');
+      boxS(sP, 0.62, -2.6, 2.6, -1.75, -0.95, [0.56, 0.58, 0.61], 'lrtbk');
+      qN(PW(sP - 16, -160, -10.5), PW(sP - 16, 160, -10.5), PW(sP + 16, 160, -10.5), PW(sP + 16, -160, -10.5), [0, 1, 0], [0.30, 0.35, 0.30]);
       if (overhead) {
-        bar3([lP - 4.55, 0.95, zP], [lP - 4.55, 5.6, zP], 0.075, [0.40, 0.43, 0.47]);
-        bar3([lP - 4.55, 5.35, zP], [lP + 0.25, 5.05, zP], 0.04, [0.40, 0.43, 0.47]);
-        bar3([lP + 0.25, 5.05, zP], [lP, 4.74, zP], 0.025, [0.30, 0.30, 0.32]);
+        bar3(PW(sP, -4.55, 0.95), PW(sP, -4.55, 5.6), 0.075, [0.40, 0.43, 0.47]);
+        bar3(PW(sP, -4.55, 5.35), PW(sP, 0.25, 5.05), 0.04, [0.40, 0.43, 0.47]);
+        bar3(PW(sP, 0.25, 5.05), PW(sP, 0, 4.74), 0.025, [0.30, 0.30, 0.32]);
       }
     }
 
-    /* ---------- 车站 ---------- */
-    for (var si = 0; si < nearSt.length; si++) buildStation(nearSt[si].k, nearSt[si].sK);
+    /* ---------- 车站（分块内部分） ---------- */
+    function buildStation(stK) {
+      var sK = stopM[stK];
+      var dA = Math.max(sK - PL, a0), dB = Math.min(sK + PL, a1);
+      if (dB - dA < 1) return;
+      var elev = elevM(sK);
+      var opt = stationSignOpts({ cityId: st.cityId, line: st.line, dir: dir }, stK);
+      var btex = ensureTex(gl, 'b' + stK, 640, 320, (function (oo) { return function (c, w, h) { drawBoard(c, w, h, st.cityId, oo); }; })(opt));
+      var stex = ensureTex(gl, 's' + stK, 1024, 96, (function (oo) { return function (c, w, h) { drawStrip(c, w, h, st.cityId, oo); }; })(opt));
+      var ceilY = elev ? 5.02 : 5.30, seg = 3.0, dd, de3, dp, dpil, dl;
+      // 站台地面
+      batch(T.floor.tex, 0); mat(0.26, 24);
+      for (dd = dA; dd < dB - 0.01; dd += seg) {
+        de3 = Math.min(dB, dd + seg);
+        qN(PW(dd, PLXD, PLAT_Y), PW(de3, PLXD, PLAT_Y), PW(de3, WALL_X, PLAT_Y), PW(dd, WALL_X, PLAT_Y), [0, 1, 0], elev ? [1, 1, 1] : [0.97, 0.97, 0.98], 1,
+          [0, dd / 2.4, 0, de3 / 2.4, (WALL_X - PLXD) / 2.4, de3 / 2.4, (WALL_X - PLXD) / 2.4, dd / 2.4]);
+      }
+      mat(0, 8); batch(null, 0);
+      // 站台边缘 / 警示带 / 盲道 / 屏蔽门横档
+      for (dd = dA; dd < dB - 0.01; dd += seg) {
+        de3 = Math.min(dB, dd + seg);
+        qX(dd, de3, PLXD, 0, PLAT_Y, -1, C.platFace, 1);
+        stripX(dd, de3, 2.36, 2.74, PLAT_Y + 0.008, C.yellow);
+        stripX(dd, de3, 4.05, 4.45, PLAT_Y + 0.008, [0.84, 0.68, 0.24]);
+        qX(dd, de3, 2.36, 2.75, 3.15, -1, [0.24, 0.27, 0.32], 1);
+        qN(PW(dd, 2.36, 2.75), PW(de3, 2.36, 2.75), PW(de3, 2.60, 2.75), PW(dd, 2.60, 2.75), [0, -1, 0], [0.20, 0.22, 0.26]);
+        qN(PW(dd, 2.36, 3.15), PW(de3, 2.36, 3.15), PW(de3, 2.60, 3.15), PW(dd, 2.60, 3.15), [0, 1, 0], [0.30, 0.33, 0.38]);
+        qX(dd, de3, 2.41, PLAT_Y + 0.02, PLAT_Y + 0.10, -1, [0.30, 0.33, 0.38], 1);
+        qX(dd, de3, 2.41, 2.66, 2.75, -1, [0.30, 0.33, 0.38], 1);
+      }
+      // 屏蔽门立柱
+      mat(0.35, 22);
+      for (dp = Math.ceil((dA - sK) / 2.25) * 2.25 + sK; dp <= dB + 0.01; dp += 2.25) {
+        boxS(dp, 0.035, 2.37, 2.46, PLAT_Y, 2.75, [0.26, 0.29, 0.34], 'lrkb');
+      }
+      // 站台立柱
+      var pilX = elev ? 8.9 : 6.6;
+      for (dpil = Math.ceil((dA - sK) / 9) * 9 + sK; dpil <= dB + 0.01; dpil += 9) {
+        if (elev) {
+          boxS(dpil, 0.24, pilX - 0.24, pilX + 0.24, PLAT_Y, ceilY, [0.82, 0.84, 0.86], 'lrkb');
+        } else {
+          boxS(dpil, 0.28, pilX - 0.28, pilX + 0.28, PLAT_Y, ceilY, [0.84, 0.85, 0.87], 'lrkb');
+          boxS(dpil, 0.30, pilX - 0.30, pilX + 0.30, ceilY - 0.62, ceilY - 0.30, lcRgb, 'lrkb');
+          boxS(dpil, 0.31, pilX - 0.31, pilX + 0.31, PLAT_Y, PLAT_Y + 0.22, [0.34, 0.36, 0.39], 'lrkb');
+        }
+      }
+      mat(0, 8);
+      // 吊顶 / 雨棚 / 灯带
+      for (dd = dA; dd < dB - 0.01; dd += seg) {
+        de3 = Math.min(dB, dd + seg);
+        if (!elev) {
+          qN(PW(dd, -4.3, ceilY), PW(de3, -4.3, ceilY), PW(de3, WALL_X, ceilY), PW(dd, WALL_X, ceilY), [0, -1, 0], C.ceil);
+        } else {
+          qN(PW(dd, 1.9, 5.04), PW(de3, 1.9, 5.04), PW(de3, 10.0, 5.04), PW(dd, 10.0, 5.04), [0, -1, 0], [0.72, 0.74, 0.77]);
+          qN(PW(dd, 1.9, 5.22), PW(de3, 1.9, 5.22), PW(de3, 10.0, 5.22), PW(dd, 10.0, 5.22), [0, 1, 0], [0.84, 0.86, 0.88]);
+          qX(dd, de3, 1.9, 5.04, 5.22, -1, [0.78, 0.80, 0.83], 1);
+          qX(dd, de3, 10.0, 5.04, 5.22, 1, [0.78, 0.80, 0.83], 1);
+        }
+      }
+      var lampRows = elev ? [[3.2, 5.2], [6.6, 8.6]] : [[3.0, 5.0], [6.6, 8.6], [-2.4, -1.0]];
+      for (dl = Math.ceil((dA - sK) / 6) * 6 + sK; dl < dB - 1; dl += 6) {
+        if (dl - 1.5 < sK - PL || dl + 1.5 > sK + PL) continue;
+        for (var li = 0; li < lampRows.length; li++) {
+          var lx0 = lampRows[li][0], lx1 = lampRows[li][1];
+          qN(PW(dl + 1.5, lx0, ceilY - 0.03), PW(dl + 1.5, lx1, ceilY - 0.03), PW(dl - 1.5, lx1, ceilY - 0.03), PW(dl - 1.5, lx0, ceilY - 0.03), [0, 0, 0], C.lampCool);
+          addL(dl, (lx0 + lx1) / 2, ceilY - 0.14, [0.95, 0.97, 1.0], 0.8, elev ? 0.22 : 0.30);
+        }
+      }
+      // 墙面
+      if (!elev) {
+        batch(T.wallS.tex, 0); mat(0.2, 20);
+        for (dd = dA; dd < dB - 0.01; dd += seg) {
+          de3 = Math.min(dB, dd + seg);
+          qN(PW(dd, -4.3, 0), PW(de3, -4.3, 0), PW(de3, -4.3, ceilY), PW(dd, -4.3, ceilY), NW((dd + de3) * 0.5, 1, 0), [1, 1, 1], 1,
+            [dd / 2.4, ceilY / 2.4, de3 / 2.4, ceilY / 2.4, de3 / 2.4, 0, dd / 2.4, 0]);
+          qN(PW(dd, WALL_X, PLAT_Y), PW(de3, WALL_X, PLAT_Y), PW(de3, WALL_X, ceilY), PW(dd, WALL_X, ceilY), NW((dd + de3) * 0.5, -1, 0), [1, 1, 1], 1,
+            [-dd / 2.4, (ceilY - PLAT_Y) / 2.4, -de3 / 2.4, (ceilY - PLAT_Y) / 2.4, -de3 / 2.4, 0, -dd / 2.4, 0]);
+        }
+        batch(null, 0); mat(0, 8);
+        for (dd = dA; dd < dB - 0.01; dd += seg) {
+          de3 = Math.min(dB, dd + seg);
+          qX(dd, de3, -4.28, 0, 0.36, 1, [0.34, 0.36, 0.40], 1);
+          qX(dd, de3, -4.27, 2.50, 2.86, 1, lcRgb, 1);
+          qX(dd, de3, WALL_X - 0.02, PLAT_Y, PLAT_Y + 0.30, -1, [0.34, 0.36, 0.40], 1);
+          qX(dd, de3, WALL_X - 0.03, 2.46, 2.82, -1, lcRgb, 1);
+        }
+      } else {
+        for (dd = dA; dd < dB - 0.01; dd += seg) {
+          de3 = Math.min(dB, dd + seg);
+          qX(dd, de3, WALL_X - 0.05, PLAT_Y, PLAT_Y + 0.55, -1, [0.74, 0.76, 0.79], 1);
+          stripX(dd, de3, WALL_X - 0.16, WALL_X + 0.02, PLAT_Y + 0.60, [0.78, 0.80, 0.83]);
+        }
+      }
+      // 左侧大站牌 / 广告灯箱
+      if (!elev) {
+        if (sK >= a0 && sK < a1) {
+          var bd0 = Math.max(sK - 2.4, sK - PL + 1), bd1 = Math.min(sK + 2.4, sK + PL - 1);
+          if (bd1 - bd0 > 2) {
+            qX(bd0 - 0.10, bd1 + 0.10, -4.25, 1.25, 3.65, 1, [0.14, 0.16, 0.19], 1);
+            batch(btex.tex, 0);
+            qN(PW(bd0, -4.22, 1.35), PW(bd1, -4.22, 1.35), PW(bd1, -4.22, 3.55), PW(bd0, -4.22, 3.55), NW(sK, 1, 0), [1.12, 1.12, 1.12], 1, [0, 1, 1, 1, 1, 0, 0, 0]);
+            batch(null, 0);
+            addL(sK, -4.05, 2.45, [0.95, 0.95, 1.0], 1.3, 0.15);
+          }
+        }
+        var adOffs = [-44, -30, 30, 44];
+        for (var ai = 0; ai < adOffs.length; ai++) {
+          var ac = sK + adOffs[ai]; if (ac < a0 || ac >= a1) continue;
+          var aA = ac - 1.6, aB = ac + 1.6;
+          if (aA < sK - PL + 0.5 || aB > sK + PL - 0.5) continue;
+          qX(aA - 0.08, aB + 0.08, -4.25, 1.42, 3.18, 1, [0.14, 0.16, 0.19], 1);
+          batch(T.ad[(stK + ai) % 4].tex, 0);
+          qN(PW(aA, -4.22, 1.50), PW(aB, -4.22, 1.50), PW(aB, -4.22, 3.10), PW(aA, -4.22, 3.10), NW(ac, 1, 0), [1.2, 1.2, 1.2], 1, [0, 1, 1, 1, 1, 0, 0, 0]);
+          batch(null, 0);
+          addL(ac, -4.08, 2.30, [1.0, 0.92, 0.78], 1.15, 0.15);
+        }
+        var adB = [-40, -26, 26, 40];
+        for (ai = 0; ai < adB.length; ai++) {
+          var bc = sK + adB[ai]; if (bc < a0 || bc >= a1) continue;
+          var cA = bc - 1.6, cB = bc + 1.6;
+          if (cA < sK - PL + 0.5 || cB > sK + PL - 0.5) continue;
+          qX(cA - 0.08, cB + 0.08, WALL_X - 0.04, 1.42, 3.18, -1, [0.14, 0.16, 0.19], 1);
+          batch(T.ad[(stK + ai + 2) % 4].tex, 0);
+          qN(PW(cA, WALL_X - 0.08, 1.50), PW(cB, WALL_X - 0.08, 1.50), PW(cB, WALL_X - 0.08, 3.10), PW(cA, WALL_X - 0.08, 3.10), NW(bc, -1, 0), [1.2, 1.2, 1.2], 1, [1, 1, 0, 1, 0, 0, 1, 0]);
+          batch(null, 0);
+          addL(bc, WALL_X - 0.2, 2.30, [1.0, 0.92, 0.78], 1.15, 0.15);
+        }
+      } else {
+        var adE = [-36, -12, 12, 36];
+        for (var aei = 0; aei < 4; aei++) {
+          var ec = sK + adE[aei]; if (ec < a0 || ec >= a1) continue;
+          var eA = ec - 1.2, eB = ec + 1.2;
+          if (eA < sK - PL + 1 || eB > sK + PL - 1) continue;
+          batch(T.ad[(stK + aei) % 4].tex, 0);
+          qN(PW(eA, 8.4, 1.45), PW(eB, 8.4, 1.45), PW(eB, 8.4, 2.65), PW(eA, 8.4, 2.65), NW(ec, -1, 0), [1.2, 1.2, 1.2], 1, [1, 1, 0, 1, 0, 0, 1, 0]);
+          batch(null, 0);
+          boxS(ec, 0.95, 8.42, 8.52, 1.05, 2.95, [0.30, 0.33, 0.37], 'lrtbk');
+        }
+      }
+      // 站名条带
+      batch(stex.tex, 0);
+      for (var sA0 = sK - 50; sA0 < sK + 58; sA0 += 10) {
+        var csB = sA0 + 4; if (csB < a0 || csB >= a1) continue;
+        var sA = Math.max(sA0, sK - PL + 0.5), sB = Math.min(sA0 + 8, sK + PL - 0.5);
+        if (sB - sA < 2) continue;
+        qN(PW(sA, 2.44, 3.20), PW(sB, 2.44, 3.20), PW(sB, 2.44, 3.94), PW(sA, 2.44, 3.94), NW((sA + sB) * 0.5, -1, 0), [1.16, 1.16, 1.16], 1, [1, 1, 0, 1, 0, 0, 1, 0]);
+      }
+      batch(null, 0);
+      // 悬挂大站牌
+      var sBn = sK + dir * 18;
+      if (sBn >= a0 && sBn < a1 && sBn > sK - PL + 2 && sBn < sK + PL - 2) {
+        var fwB = FWn(sBn);
+        batch(btex.tex, 0);
+        qN(PW(sBn, -2.0, 2.70), PW(sBn, 2.4, 2.70), PW(sBn, 2.4, 4.90), PW(sBn, -2.0, 4.90), [-fwB[0], 0, -fwB[2]], [1.1, 1.1, 1.1], 1, [0, 1, 1, 1, 1, 0, 0, 0]);
+        batch(null, 0);
+        boxS(sBn, 0.06, -2.10, 2.50, 4.86, 4.98, [0.08, 0.10, 0.13], 'bk');
+        boxS(sBn, 0.06, -2.10, 2.50, 2.62, 2.74, [0.08, 0.10, 0.13], 'bk');
+        bar3(PW(sBn, -1.6, 4.90), PW(sBn, -1.6, ceilY), 0.03, [0.20, 0.22, 0.26]);
+        bar3(PW(sBn, 2.0, 4.90), PW(sBn, 2.0, ceilY), 0.03, [0.20, 0.22, 0.26]);
+        addL(sBn, 0.2, 3.85, [0.90, 0.95, 1.0], 1.4, 0.12);
+      }
+      // 座椅 / 垃圾桶
+      if (!elev) {
+        for (var bo = -30; bo <= 30; bo += 20) {
+          var bds = sK + bo; if (bds < a0 || bds >= a1 || bds < sK - PL + 3 || bds > sK + PL - 3) continue;
+          boxS(bds, 1.1, WALL_X - 0.62, WALL_X - 0.10, PLAT_Y + 0.40, PLAT_Y + 0.48, C.wood, 'lrtbdk');
+          boxS(bds - 0.96, 0.04, WALL_X - 0.60, WALL_X - 0.54, PLAT_Y, PLAT_Y + 0.40, [0.30, 0.32, 0.35], 'lrkb');
+          boxS(bds + 0.96, 0.04, WALL_X - 0.60, WALL_X - 0.54, PLAT_Y, PLAT_Y + 0.40, [0.30, 0.32, 0.35], 'lrkb');
+        }
+        for (var to = -18; to <= 36; to += 27) {
+          var tds = sK + to; if (tds < a0 || tds >= a1 || tds < sK - PL + 3 || tds > sK + PL - 3) continue;
+          boxS(tds, 0.20, 6.95, 7.35, PLAT_Y, PLAT_Y + 0.85, [0.28, 0.32, 0.36], 'lrtbk');
+          boxS(tds, 0.22, 6.93, 7.37, PLAT_Y + 0.85, PLAT_Y + 0.93, [0.42, 0.46, 0.50], 'lrtbk');
+        }
+      }
+      // 3D 乘客
+      var arr = paxData(st, stK);
+      for (var pi = 0; pi < arr.length; pi++) {
+        var p = arr[pi], pd = sK + dir * p.d;
+        if (pd < a0 || pd >= a1 || pd < sK - PL + 1 || pd > sK + PL - 1) continue;
+        paxFig(pd, p.x, PLAT_Y, p.h, PAX_COAT[p.c], PAX_PANTS[p.p], PAX_SKIN[p.pc], PAX_HAIR[p.pc], p.bag, 0);
+      }
+    }
+    for (k = 0; k < nSt; k++) if (stopM[k] + PL > a0 && stopM[k] - PL < a1) buildStation(k);
 
-    /* ---------- 高架远景楼群（视角无关，贴图） ---------- */
-    for (var bdAbs = Math.ceil((st.s + D_MIN + 40) / 46) * 46; bdAbs < st.s + D_MAX; bdAbs += 46) {
-      var dRel = st.s - bdAbs;
-      var arcB = arc + dir * dRel / 1000;
-      if (!elevAtArc(st, clamp(arcB, 0, gL.total))) continue;
-      if (staAt(dRel) >= 0) continue;
-      var rb = rng(hashStr(st.lineId + '|b|' + bdAbs));
+    /* ---------- 高架远景楼群 ---------- */
+    for (var sBld = Math.ceil(a0 / 46) * 46; sBld < a1; sBld += 46) {
+      if (zoneM(sBld) !== 'elev') continue;
+      var rb = rng(hashStr(st.lineId + '|b|' + sBld));
       for (var side = 0; side < 2; side++) {
         var latB = (side ? 1 : -1) * (30 + rb() * 40);
         var bw = 11 + rb() * 15, bh = 16 + rb() * 38;
         var texB = T.bld[(rb() * 4) | 0];
-        var zB2 = -(dRel + rb() * 20);
+        var sB2 = sBld - dir * (rb() * 20);
+        var fwB2 = FWn(sB2);
         batch(texB.tex, 0);
-        qN([latB - bw / 2, bh - 14, zB2], [latB + bw / 2, bh - 14, zB2], [latB + bw / 2, -10.5, zB2], [latB - bw / 2, -10.5, zB2], [0, 0, 1], [1, 1, 1], 1, [0, 0, 1, 0, 1, 1, 0, 1]);
+        qN(PW(sB2, latB - bw / 2, bh - 14), PW(sB2, latB + bw / 2, bh - 14), PW(sB2, latB + bw / 2, -10.5), PW(sB2, latB - bw / 2, -10.5), [-fwB2[0], 0, -fwB2[2]], [1, 1, 1], 1, [0, 0, 1, 0, 1, 1, 0, 1]);
+        batch(null, 0);
       }
     }
 
-    /* ---------- 车体 / 司机室 ---------- */
+    if (curB) curB.end = vp;
+    var buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, VB.subarray(0, vp), gl.STATIC_DRAW);
+    var bl = [];
+    for (i = 0; i < batches.length; i++) {
+      var b = batches[i], cntF = b.end - b.start; if (cntF <= 0) continue;
+      bl.push({ tex: b.tex, kind: b.kind, s: b.start / VF, n: cntF / VF });
+    }
+    curB = null; batches = [];
+    return { ci: ci, buf: buf, n: vp / VF, batches: bl, lights: lights, ox: ox, oz: oz };
+  }
+
+  /* ---- 车体（车外视角，车体局部系：x 右 / y 上 / z=车后方向，车头在 z≈0） ---- */
+  function buildTrainLocal(st, T, latAt, ctx) {
+    var body = C.body, roof = C.roof, glass = C.glass, lc = ctx.lcRgb, doorFrac = ctx.doorFrac;
+    var dkF = [0.10, 0.12, 0.15], skF = [0.21, 0.23, 0.26], glassF = [0.09, 0.13, 0.18];
+    var ii, jj, bs;
+    var NZ = [
+      { b: 0.04, hw: 1.20, yb: 0.55, yt: 3.44, rb: 1.13 },
+      { b: 0.95, hw: 1.41, yb: 0.44, yt: 3.74, rb: 1.34 },
+      { b: 2.20, hw: 1.44, yb: 0.36, yt: 3.80, rb: 1.44 },
+      { b: 3.60, hw: 1.44, yb: 0.26, yt: 3.80, rb: 1.44 }
+    ];
+    var l0 = latAt(0.04);
+    var F = function (x, y, bb) { return [l0 + x, y, bb]; };
+    var bandF = function (y0, y1, hw0, hw1, col) {
+      qN(F(-hw0, y0, 0.04), F(hw0, y0, 0.04), F(hw1, y1, 0.04), F(-hw1, y1, 0.04), [0, 0, -1], col);
+    };
+    mat(0.42, 34);
+    bandF(0.55, 0.98, 1.17, 1.19, skF);
+    bandF(0.98, 1.24, 1.19, 1.20, body);
+    bandF(1.24, 1.50, 1.20, 1.20, lc);
+    bandF(1.50, 2.04, 1.20, 1.20, body);
+    qN(F(-1.20, 2.04, 0.04), F(-1.05, 2.04, 0.04), F(-1.05, 2.96, 0.04), F(-1.20, 2.96, 0.04), [0, 0, -1], dkF);
+    qN(F(1.05, 2.04, 0.04), F(1.20, 2.04, 0.04), F(1.20, 2.96, 0.04), F(1.05, 2.96, 0.04), [0, 0, -1], dkF);
+    bandF(2.96, 3.44, 1.14, 1.14, body);
+    mat(0.55, 60); bandF(3.00, 3.40, 0.70, 0.70, glassF);
+    // 后倾风挡
+    mat(0.7, 90);
+    qN(F(-1.05, 2.04, 0.05), F(1.05, 2.04, 0.05), F(1.00, 2.96, 0.50), F(-1.00, 2.96, 0.50), [0, 0.42, -0.91], glassF);
+    // 雨刮（车外视角静态）
+    mat(0, 8);
+    bar3(F(-0.44, 2.12, 0.085), F(-0.12, 2.64, 0.40), 0.014, [0.04, 0.04, 0.05]);
+    bar3(F(0.12, 2.12, 0.085), F(0.44, 2.64, 0.40), 0.014, [0.04, 0.04, 0.05]);
+    mat(0.42, 34);
+    qN(F(-1.00, 2.96, 0.50), F(1.00, 2.96, 0.50), F(1.14, 3.44, 0.04), F(-1.14, 3.44, 0.04), [0, 0.80, 0.59], body);
+    // 目的地 LED 屏
+    batch(T.dest.tex, 0);
+    qN(F(-0.66, 3.05, 0.03), F(0.66, 3.05, 0.03), F(0.66, 3.35, 0.03), F(-0.66, 3.35, 0.03), [0, 0, -1], [1, 1, 1], 1, [1, 1, 0, 1, 0, 0, 1, 0]);
     batch(null, 0);
-    if (view === 'cab') buildCab(); else buildTrain();
-
-    /* ---------- 透明批次：玻璃 / 风挡反光 ---------- */
-    batch(null, 1);
-    // 站台屏蔽门玻璃
-    for (var sgi = 0; sgi < nearSt.length; sgi++) {
-      var sn = nearSt[sgi], ksK = sn.sK;
-      var sA3 = Math.max(ksK - PL, D_MIN - 6), sB3 = Math.min(ksK + PL, D_MAX + 6);
-      if (sB3 - sA3 < 10) continue;
-      var openS = st.doorOpen && sn.k === st.nextStop;
-      for (var dg = sA3; dg < sB3 - 0.01; dg += 1.5) {
-        var dg1 = Math.min(sB3, dg + 1.5), mg = (dg + dg1) / 2, openBay = false;
-        if (openS) {
-          for (j = 0; j < TRAIN_DOORS.length; j++) if (Math.abs(mg - (ksK - TRAIN_DOORS[j])) < 1.02) { openBay = true; break; }
+    // 前照灯 / 日行灯
+    for (bs = -1; bs <= 1; bs += 2) {
+      var hx0 = bs * 0.80 - 0.17, hx1 = bs * 0.80 + 0.17;
+      qN(F(hx0, 1.02, 0.026), F(hx1, 1.02, 0.026), F(hx1, 1.15, 0.026), F(hx0, 1.15, 0.026), [0, 0, 0], [1.0, 0.96, 0.84]);
+      qN(F(hx0, 1.180, 0.026), F(hx1, 1.180, 0.026), F(hx1, 1.212, 0.026), F(hx0, 1.212, 0.026), [0, 0, 0], [0.82, 0.90, 1.0]);
+    }
+    // 车钩
+    mat(0.5, 30);
+    boxAt(l0, -0.26, 0.26, 0.40, 0.76, -0.24, 0.30, [0.13, 0.14, 0.16], 'lrtbk');
+    boxAt(l0, -0.12, 0.12, 0.46, 0.66, -0.36, -0.22, [0.20, 0.21, 0.24], 'lrtbk');
+    mat(0.42, 34);
+    // 车头侧壁 / 黑化窗带 / 圆角肩部 / 顶面
+    for (var q = 0; q < NZ.length - 1; q++) {
+      var A = NZ[q], B = NZ[q + 1];
+      for (var sd = -1; sd <= 1; sd += 2) {
+        var gn = [sd, 0, -0.2];
+        mat(0.42, 34);
+        qN([l0 + sd * A.hw, A.yb, A.b], [l0 + sd * B.hw, B.yb, B.b], [l0 + sd * B.hw, 2.04, B.b], [l0 + sd * A.hw, 2.04, A.b], gn, body);
+        if (q <= 1) {
+          mat(0.65, 80);
+          qN([l0 + sd * A.hw, 2.04, A.b], [l0 + sd * B.hw, 2.04, B.b], [l0 + sd * B.hw, B.yt - 0.24, B.b], [l0 + sd * A.hw, A.yt - 0.24, A.b], gn, glassF);
+        } else {
+          mat(0.3, 20);
+          qN([l0 + sd * (A.hw + 0.004), 1.24, A.b], [l0 + sd * (B.hw + 0.004), 1.24, B.b], [l0 + sd * (B.hw + 0.004), 1.50, B.b], [l0 + sd * (A.hw + 0.004), 1.50, A.b], gn, lc);
+          mat(0.65, 80);
+          qN([l0 + sd * (A.hw + 0.004), 2.04, A.b], [l0 + sd * (B.hw + 0.004), 2.04, B.b], [l0 + sd * (B.hw + 0.004), 2.92, B.b], [l0 + sd * (A.hw + 0.004), 2.92, A.b], gn, glassF);
+          mat(0.42, 34);
+          qN([l0 + sd * (A.hw + 0.002), 2.92, A.b], [l0 + sd * (B.hw + 0.002), 2.92, B.b], [l0 + sd * B.hw, B.yt - 0.24, B.b], [l0 + sd * A.hw, A.yt - 0.24, A.b], gn, body);
         }
-        if (openBay) continue;
-        qN(P(dg, 2.42, PLAT_Y + 0.10), P(dg1, 2.42, PLAT_Y + 0.10), P(dg1, 2.42, 2.66), P(dg, 2.42, 2.66), [-1, 0, 0], C.paxGlass, 0.20);
+        qN([l0 + sd * A.hw, A.yt - 0.24, A.b], [l0 + sd * B.hw, B.yt - 0.24, B.b], [l0 + sd * B.rb, B.yt, B.b], [l0 + sd * A.rb, A.yt, A.b], [sd * 0.7, 0.7, 0], body);
+      }
+      mat(0.25, 18);
+      qN([l0 - A.rb, A.yt, A.b], [l0 - B.rb, B.yt, B.b], [l0 + B.rb, B.yt, B.b], [l0 + A.rb, A.yt, A.b], [0, 1, 0], roof);
+    }
+    void dkF;
+    function BP(bb, dx, y) { return [latAt(-bb) + dx, y, bb]; }
+    // 车身（3 m 分段随弯）
+    var hwB = 1.44, yBB = 0.26, yTB = 3.80;
+    for (var b0 = 3.6; b0 < TRAIN_LEN - 0.01; b0 += 3.0) {
+      var b1 = Math.min(TRAIN_LEN, b0 + 3.0);
+      mat(0.42, 34);
+      qN(BP(b0, -hwB, yBB), BP(b1, -hwB, yBB), BP(b1, -hwB, yTB), BP(b0, -hwB, yTB), [-1, 0, 0], body);
+      qN(BP(b0, hwB, yBB), BP(b1, hwB, yBB), BP(b1, hwB, yTB), BP(b0, hwB, yTB), [1, 0, 0], body);
+      mat(0.25, 18);
+      qN(BP(b0, -hwB, yTB), BP(b1, -hwB, yTB), BP(b1, hwB, yTB), BP(b0, hwB, yTB), [0, 1, 0], roof);
+      mat(0.3, 20);
+      qN(BP(b0, -hwB - 0.012, 1.45), BP(b1, -hwB - 0.012, 1.45), BP(b1, -hwB - 0.012, 2.02), BP(b0, -hwB - 0.012, 2.02), [-1, 0, 0], lc);
+      qN(BP(b0, hwB + 0.012, 1.45), BP(b1, hwB + 0.012, 1.45), BP(b1, hwB + 0.012, 2.02), BP(b0, hwB + 0.012, 2.02), [1, 0, 0], lc);
+      mat(0.28, 22);
+      qN(BP(b0, -hwB - 0.006, 0.26), BP(b1, -hwB - 0.006, 0.26), BP(b1, -hwB - 0.006, 0.90), BP(b0, -hwB - 0.006, 0.90), [-1, 0, 0], [0.34, 0.36, 0.39]);
+      qN(BP(b0, hwB + 0.006, 0.26), BP(b1, hwB + 0.006, 0.26), BP(b1, hwB + 0.006, 0.90), BP(b0, hwB + 0.006, 0.90), [1, 0, 0], [0.34, 0.36, 0.39]);
+    }
+    // 尾盖 + 尾灯
+    mat(0.42, 34);
+    var lT = latAt(-TRAIN_LEN);
+    qN([lT - hwB, yBB, TRAIN_LEN], [lT + hwB, yBB, TRAIN_LEN], [lT + hwB, yTB, TRAIN_LEN], [lT - hwB, yTB, TRAIN_LEN], [0, 0, 1], body);
+    qN([lT - hwB, 0.26, TRAIN_LEN + 0.006], [lT + hwB, 0.26, TRAIN_LEN + 0.006], [lT + hwB, 0.95, TRAIN_LEN + 0.006], [lT - hwB, 0.95, TRAIN_LEN + 0.006], [0, 0, 1], [0.18, 0.20, 0.23]);
+    mat(0.3, 22);
+    qN([lT - hwB, 1.24, TRAIN_LEN + 0.006], [lT + hwB, 1.24, TRAIN_LEN + 0.006], [lT + hwB, 1.50, TRAIN_LEN + 0.006], [lT - hwB, 1.50, TRAIN_LEN + 0.006], [0, 0, 1], lc);
+    mat(0.65, 80);
+    qN([lT - 0.98, 2.04, TRAIN_LEN + 0.006], [lT + 0.98, 2.04, TRAIN_LEN + 0.006], [lT + 0.98, 2.86, TRAIN_LEN + 0.006], [lT - 0.98, 2.86, TRAIN_LEN + 0.006], [0, 0, 1], glassF);
+    mat(0.42, 34);
+    qN([lT - 1.12, 3.08, TRAIN_LEN + 0.006], [lT + 1.12, 3.08, TRAIN_LEN + 0.006], [lT + 1.12, 3.32, TRAIN_LEN + 0.006], [lT - 1.12, 3.32, TRAIN_LEN + 0.006], [0, 0, 1], [0.13, 0.14, 0.16]);
+    for (var ts = -1; ts <= 1; ts += 2) {
+      var tl0 = lT + ts * 0.82 - 0.16, tl1 = lT + ts * 0.82 + 0.16;
+      qN([tl0, 1.06, TRAIN_LEN + 0.02], [tl1, 1.06, TRAIN_LEN + 0.02], [tl1, 1.18, TRAIN_LEN + 0.02], [tl0, 1.18, TRAIN_LEN + 0.02], [0, 0, 0], [1.0, 0.18, 0.12]);
+    }
+    // 车窗
+    var wins = [];
+    for (var ci = 0; ci < CAR_N; ci++) {
+      var base = ci * CAR_LEN, edges = [base + 0.8];
+      for (jj = 0; jj < DOOR_OFFS.length; jj++) edges.push(base + DOOR_OFFS[jj] - 1.05, base + DOOR_OFFS[jj] + 1.05);
+      edges.push(base + CAR_LEN - 0.8);
+      for (jj = 0; jj + 1 < edges.length; jj += 2) if (edges[jj + 1] - edges[jj] > 0.6 && edges[jj] > 4.1) wins.push([edges[jj], edges[jj + 1]]);
+    }
+    mat(0.65, 85);
+    for (var wi = 0; wi < wins.length; wi++) {
+      var w0 = wins[wi][0], w1 = wins[wi][1], gw = 1.455;
+      qN(BP(w0, -gw, 1.92), BP(w1, -gw, 1.92), BP(w1, -gw, 2.80), BP(w0, -gw, 2.80), [-1, 0, 0], glass);
+      qN(BP(w0, gw, 1.92), BP(w1, gw, 1.92), BP(w1, gw, 2.80), BP(w0, gw, 2.80), [1, 0, 0], glass);
+      mat(0.35, 26);
+      qN(BP(w0, -gw - 0.01, 2.80), BP(w1, -gw - 0.01, 2.80), BP(w1, -gw - 0.01, 2.85), BP(w0, -gw - 0.01, 2.85), [-1, 0, 0], [0.24, 0.26, 0.29]);
+      qN(BP(w0, gw + 0.01, 2.80), BP(w1, gw + 0.01, 2.80), BP(w1, gw + 0.01, 2.85), BP(w0, gw + 0.01, 2.85), [1, 0, 0], [0.24, 0.26, 0.29]);
+      mat(0.65, 85);
+    }
+    // 车门（按 doorFrac 开合）
+    var f = clamp(doorFrac || 0, 0, 1);
+    for (var di = 0; di < TRAIN_DOORS.length; di++) {
+      var db2 = TRAIN_DOORS[di];
+      if (db2 < 4.4 || db2 > TRAIN_LEN - 1.5) continue;
+      for (var sd2 = -1; sd2 <= 1; sd2 += 2) {
+        var gx = sd2 * 1.452;
+        if (f > 0.02) {
+          // 门洞内侧
+          mat(0, 8);
+          qN(BP(db2 - 0.70, sd2 * 1.40, 0.36), BP(db2 + 0.70, sd2 * 1.40, 0.36), BP(db2 + 0.70, sd2 * 1.40, 2.86), BP(db2 - 0.70, sd2 * 1.40, 2.86), [0, 0, 0], [0.78, 0.76, 0.68]);
+          qN(BP(db2 - 0.70, sd2 * 1.44, 0.36), BP(db2 + 0.70, sd2 * 1.44, 0.36), BP(db2 + 0.70, sd2 * 1.40, 0.36), BP(db2 - 0.70, sd2 * 1.40, 0.36), [0, 1, 0], [0.45, 0.45, 0.46]);
+          mat(0.5, 40);
+          bar3(BP(db2, sd2 * 1.38, 0.40), BP(db2, sd2 * 1.38, 2.70), 0.022, C.yellow, 1, 1);
+          mat(0.42, 34);
+          qN(BP(db2 - 0.76, gx, 0.36), BP(db2 - 0.70, gx, 0.36), BP(db2 - 0.70, gx, 2.86), BP(db2 - 0.76, gx, 2.86), [sd2, 0, 0], [0.22, 0.24, 0.27]);
+          qN(BP(db2 + 0.70, gx, 0.36), BP(db2 + 0.76, gx, 0.36), BP(db2 + 0.76, gx, 2.86), BP(db2 + 0.70, gx, 2.86), [sd2, 0, 0], [0.22, 0.24, 0.27]);
+        }
+        // 两扇门叶（滑入两侧门袋）
+        var sh = 0.64 * f;
+        mat(0.42, 34);
+        var lL0 = db2 - 0.70 - sh, lL1 = db2 - 0.02 - sh, rL0 = db2 + 0.02 + sh, rL1 = db2 + 0.70 + sh;
+        qN(BP(lL0, gx, 0.36), BP(lL1, gx, 0.36), BP(lL1, gx, 2.86), BP(lL0, gx, 2.86), [sd2, 0, 0], [0.82, 0.84, 0.86]);
+        qN(BP(rL0, gx, 0.36), BP(rL1, gx, 0.36), BP(rL1, gx, 2.86), BP(rL0, gx, 2.86), [sd2, 0, 0], [0.82, 0.84, 0.86]);
+        mat(0.65, 85);
+        qN(BP(lL0 + 0.08, gx + sd2 * 0.004, 1.55), BP(lL1 - 0.08, gx + sd2 * 0.004, 1.55), BP(lL1 - 0.08, gx + sd2 * 0.004, 2.55), BP(lL0 + 0.08, gx + sd2 * 0.004, 2.55), [sd2, 0, 0], glass);
+        qN(BP(rL0 + 0.08, gx + sd2 * 0.004, 1.55), BP(rL1 - 0.08, gx + sd2 * 0.004, 1.55), BP(rL1 - 0.08, gx + sd2 * 0.004, 2.55), BP(rL0 + 0.08, gx + sd2 * 0.004, 2.55), [sd2, 0, 0], glass);
       }
     }
-    // 高架声屏障玻璃
-    for (i = 0; i < NSEG; i++) {
-      var sg3 = segs[i]; if (sg3.kind !== 'elev') continue;
-      var e0 = sg3.d0, e1 = sg3.d1;
-      qN(P(e0, -4.97, 1.05), P(e1, -4.97, 1.05), P(e1, -4.97, 2.72), P(e0, -4.97, 2.72), [1, 0, 0], [0.68, 0.82, 0.94], 0.13);
-      qN(P(e0, 4.97, 1.05), P(e1, 4.97, 1.05), P(e1, 4.97, 2.72), P(e0, 4.97, 2.72), [-1, 0, 0], [0.68, 0.82, 0.94], 0.13);
+    // 转向架 / 车顶空调 / 受电弓
+    mat(0.3, 24);
+    for (ci = 0; ci < CAR_N; ci++) {
+      var cb = ci * CAR_LEN;
+      for (var bi = 0; bi < 2; bi++) {
+        var bb = cb + (bi ? 18.0 : 4.0), lb = latAt(-bb);
+        boxAt(lb, -1.20, 1.20, 0.10, 0.62, bb - 1.55, bb + 1.55, [0.12, 0.13, 0.15], 'lrk');
+        boxAt(lb, -1.36, -1.22, 0.12, 0.72, bb - 1.1, bb - 0.45, [0.15, 0.16, 0.18], 'lrk');
+        boxAt(lb, -1.36, -1.22, 0.12, 0.72, bb + 0.45, bb + 1.1, [0.15, 0.16, 0.18], 'lrk');
+        boxAt(lb, 1.22, 1.36, 0.12, 0.72, bb - 1.1, bb - 0.45, [0.15, 0.16, 0.18], 'lrk');
+        boxAt(lb, 1.22, 1.36, 0.12, 0.72, bb + 0.45, bb + 1.1, [0.15, 0.16, 0.18], 'lrk');
+        var ab = cb + (bi ? 14.8 : 6.2), la = latAt(-ab);
+        boxAt(la, -0.85, 0.85, 3.80, 4.06, ab - 1.7, ab + 1.7, [0.72, 0.74, 0.77], 'lrtbk');
+        boxAt(la, -0.45, 0.45, 4.06, 4.12, ab - 0.7, ab + 0.7, [0.45, 0.47, 0.50], 'lrtbk');
+      }
     }
-    // 司机室风挡玻璃与反光
+    if (ctx.overhead) {
+      var pb = 11.0, lpb = latAt(-pb);
+      mat(0.4, 30);
+      bar3([lpb - 0.32, 3.86, pb + 1.2], [lpb, 4.58, pb], 0.03, [0.24, 0.25, 0.27]);
+      bar3([lpb + 0.32, 3.86, pb + 1.2], [lpb, 4.58, pb], 0.03, [0.24, 0.25, 0.27]);
+      boxAt(lpb, -0.70, 0.70, 4.58, 4.64, pb - 0.10, pb + 0.10, [0.42, 0.34, 0.30], 'lrtbk');
+    }
+    mat(0, 8);
+  }
+
+  /* ---- 司机室内部（车内视角，车体局部系：z 为车后方向，眼位在 z=+1.58） ---- */
+  function buildCabLocal(st, T, ctx) {
+    var dk = [0.15, 0.16, 0.19], md = [0.20, 0.22, 0.27], lt = [0.30, 0.32, 0.37], lt2 = [0.42, 0.45, 0.50];
+    var cowlY = 1.98, cowlZ = 0.10, topY = 2.96, px = 1.04, hwC = 1.34;
+    var pTopY = cowlY, pTopZ = cowlZ + 0.01, pBotY = 1.70, pBotZ = 0.46;
+    var i1, lcRgb = ctx.lcRgb, time = ctx.time || 0;
+    mat(0.12, 14);
+    qN([-hwC, topY, 0.04], [hwC, topY, 0.04], [hwC, topY, 2.2], [-hwC, topY, 2.2], [0, -1, 0], lt);
+    qN([-0.24, topY - 0.012, 0.22], [0.24, topY - 0.012, 0.22], [0.24, topY - 0.012, 1.5], [-0.24, topY - 0.012, 1.5], [0, 0, 0], [1.0, 0.96, 0.88]);
+    qN([-hwC, 0.95, 0.04], [-hwC, 0.95, 2.2], [-hwC, topY, 2.2], [-hwC, topY, 0.04], [1, 0, 0], lt);
+    qN([hwC, 0.95, 2.2], [hwC, 0.95, 0.04], [hwC, topY, 0.04], [hwC, topY, 2.2], [-1, 0, 0], lt);
+    mat(0.7, 80);
+    qN([-hwC + 0.012, 1.76, 0.16], [-hwC + 0.012, 1.76, 1.02], [-hwC + 0.012, 2.60, 1.02], [-hwC + 0.012, 2.60, 0.16], [1, 0, 0], C.glass);
+    qN([hwC - 0.012, 1.76, 1.02], [hwC - 0.012, 1.76, 0.16], [hwC - 0.012, 2.60, 0.16], [hwC - 0.012, 2.60, 1.02], [-1, 0, 0], C.glass);
+    mat(0.3, 20);
+    qN([-hwC + 0.008, 2.66, 0.08], [-hwC + 0.008, 2.66, 1.04], [-hwC + 0.008, 2.74, 1.04], [-hwC + 0.008, 2.74, 0.08], [1, 0, 0], lcRgb);
+    qN([hwC - 0.008, 2.66, 1.04], [hwC - 0.008, 2.66, 0.08], [hwC - 0.008, 2.74, 0.08], [hwC - 0.008, 2.74, 1.04], [-1, 0, 0], lcRgb);
+    mat(0.25, 18);
+    boxAt(0, px, hwC, cowlY - 0.02, topY, 0.04, 0.24, lt2, 'rbk');
+    boxAt(0, -hwC, -px, cowlY - 0.02, topY, 0.04, 0.24, lt2, 'lbk');
+    boxAt(0, -hwC, hwC, cowlY - 0.03, cowlY + 0.012, cowlZ - 0.06, cowlZ + 0.05, lt2, 'rtk');
+    qN([-px - 0.04, topY - 0.11, cowlZ + 0.02], [px + 0.04, topY - 0.11, cowlZ + 0.02], [px + 0.04, topY - 0.07, 0.34], [-px - 0.04, topY - 0.07, 0.34], [0, -1, 0.3], dk);
+    // 雨刮：下雨时实际扫动，否则停在下沿
+    var gz = function (y) { return cowlZ - 0.042; };
+    var sweep = 0;
+    if (ctx.rain) sweep = 0.5 - 0.5 * Math.cos(time * 2 * Math.PI / 2.1);
+    var wpiv = [[-0.36, cowlY + 0.035], [0.14, cowlY + 0.035]];
+    for (i1 = 0; i1 < 2; i1++) {
+      var ang = 0.05 + (ctx.rain ? (sweep * 0.98) : 0) + i1 * 0.035, wl = 0.78;
+      var tipx = wpiv[i1][0] + Math.cos(ang) * wl, tipy = wpiv[i1][1] + Math.sin(ang) * wl;
+      bar3([wpiv[i1][0], wpiv[i1][1], gz(cowlY) + 0.012], [tipx, tipy, gz(tipy) + 0.012], 0.0055, [0.05, 0.05, 0.06]);
+    }
+    // 仪表台
+    mat(0.22, 16);
+    var pN = nrm3v([0, 0.35, 0.28]);
+    qN([-hwC, pBotY, pBotZ], [hwC, pBotY, pBotZ], [hwC, pTopY, pTopZ], [-hwC, pTopY, pTopZ], pN, md);
+    qN([-hwC, pBotY, pBotZ], [hwC, pBotY, pBotZ], [hwC, pBotY, 0.95], [-hwC, pBotY, 0.95], [0, 1, 0], dk);
+    qN([-hwC, 0.95, 0.95], [hwC, 0.95, 0.95], [hwC, pBotY, 0.95], [-hwC, pBotY, 0.95], [0, 0, 1], md);
+    var PT = function (x, t, lift) {
+      return [x, pTopY + (pBotY - pTopY) * t + pN[1] * lift, pTopZ + (pBotZ - pTopZ) * t + pN[2] * lift];
+    };
+    qN(PT(-0.245, 0.13, 0.008), PT(0.245, 0.13, 0.008), PT(0.245, 0.85, 0.008), PT(-0.245, 0.85, 0.008), pN, [0.035, 0.04, 0.05]);
+    batch(T.scr.tex, 0);
+    qN(PT(-0.215, 0.16, 0.015), PT(0.215, 0.16, 0.015), PT(0.215, 0.82, 0.015), PT(-0.215, 0.82, 0.015), pN, [1, 1, 1], 1, [0, 0, 1, 0, 1, 1, 0, 1]);
+    batch(null, 0);
+    var btnCols = [[0.20, 0.92, 0.42], [1.00, 0.76, 0.24], [1.00, 0.30, 0.24], [0.40, 0.72, 1.00]];
+    for (i1 = 0; i1 < 4; i1++) {
+      var on = (i1 === 0 && ctx.control === 'power') || (i1 === 1 && ctx.control === 'idle') || (i1 === 2 && (ctx.control === 'brake' || ctx.control === 'emerg')) || (i1 === 3 && (st.doorOpen || ctx.control === 'emerg'));
+      var bx0 = -0.15 + i1 * 0.08, bc = on ? btnCols[i1] : [btnCols[i1][0] * 0.22, btnCols[i1][1] * 0.22, btnCols[i1][2] * 0.22];
+      qN(PT(bx0, 0.875, 0.012), PT(bx0 + 0.05, 0.875, 0.012), PT(bx0 + 0.05, 0.915, 0.012), PT(bx0, 0.915, 0.012), pN, bc);
+    }
+    // 牵引/制动手柄（随操纵偏转）
+    var lever = function (lx, knob, tilt) {
+      mat(0.3, 24);
+      boxAt(0, lx - 0.085, lx + 0.085, 1.70, 1.79, 0.52, 0.70, [0.09, 0.10, 0.12], 'lrtbk');
+      mat(0.5, 36);
+      bar3([lx, 1.77, 0.60], [lx, 2.02, 0.50 + tilt], 0.024, [0.17, 0.18, 0.21]);
+      mat(0.35, 28);
+      boxAt(0, lx - 0.04, lx + 0.04, 2.00, 2.09, 0.46 + tilt, 0.56 + tilt, knob, 'lrtbk');
+    };
+    lever(0.58, [0.20, 0.85, 0.45], ctx.control === 'power' ? -0.07 : 0.0);
+    lever(-0.58, [0.95, 0.55, 0.15], (ctx.control === 'brake' || ctx.control === 'emerg') ? -0.07 : 0.0);
+    mat(0, 8);
+    boxAt(0, 0.78, 0.96, 1.70, 1.725, 0.62, 0.78, [0.82, 0.84, 0.87], 'lrtbk');
+    boxAt(0, -0.95, -0.77, 1.70, 1.78, 0.62, 0.80, [0.14, 0.15, 0.18], 'lrtbk');
+    // 风挡玻璃 + 反光 + 雨滴
+    batch(null, 1); mat(0, 8);
+    qN([-1.05, 1.98, 0.075], [1.05, 1.98, 0.075], [1.05, 2.96, 0.075], [-1.05, 2.96, 0.075], [0, 0, 1], [0.60, 0.76, 0.92], 0.07);
+    qN([-0.34, 2.02, 0.065], [-0.20, 2.02, 0.065], [0.10, 2.92, 0.065], [-0.04, 2.92, 0.065], [0, 0, 1], [1, 1, 1], 0.045);
+    qN([0.16, 2.02, 0.065], [0.22, 2.02, 0.065], [0.44, 2.60, 0.065], [0.38, 2.60, 0.065], [0, 0, 1], [1, 1, 1], 0.035);
+    if (ctx.rain) {
+      for (var ri = 0; ri < 26; ri++) {
+        var rs = ((ri * 0.6180339) % 1), spd = 0.22 + rs * 0.42;
+        var ph = (time * spd + ri * 0.173) % 1;
+        var ry = 2.93 - ph * 0.93, rx = -0.94 + rs * 1.88;
+        if (rx > -0.12 && rx < 0.14 && ry > 2.0) continue;
+        var rz = gz(ry) + 0.016, al = 0.20 * (1 - ph * 0.45);
+        qN([rx - 0.004, ry, rz], [rx + 0.004, ry, rz], [rx + 0.004, ry + 0.06, rz], [rx - 0.004, ry + 0.06, rz], [0, 0, 1], [0.82, 0.90, 1.0], al);
+      }
+    }
+    batch(null, 0);
+  }
+
+  /* ---- 渲染主函数 ---- */
+  function renderScene(st, dt) {
+    var G = st.G, gl = G.gl, L = G.loc;
+    syncGlSize(st);
+    var W = st.canvas.width, H = st.canvas.height;
+    gl.viewport(0, 0, W, H);
+    var _tStart = performance.now(), _ms2 = st._ms;
+    var env = envAt(st);
+    var T = prepTextures(st);
+    updateCabScreen(st, T);
+    var m = window.__metro, gL = st.gL, dir = st.dir, sa = gL.stopArc;
+    var view = st.view || 'cab';
+    var sp = getSpline(st);
+    var sT = st.arcCur * 1000;
+    var v = st.v || 0, i, j;
+    if (!st.chunks) st.chunks = {};
+    var stopM = st._stopM; if (!stopM) { stopM = st._stopM = new Float64Array(sa.length); for (i = 0; i < sa.length; i++) stopM[i] = sa[i] * 1000; }
+    var tKind = TUNNEL_STYLE[st.cityId] || 'circle';
+    if (st.cityId === 'bj' && /(10|14|15|16|17|19)\s*号线/.test(st.lineName || '')) tKind = 'circle';
+    var overhead = st.cityId !== 'hk';
+
+    function staAtM(s) {
+      var lo = 0, hi = stopM.length - 1;
+      while (lo <= hi) { var md = (lo + hi) >> 1, vv = stopM[md]; if (Math.abs(s - vv) <= PL) return md; if (s < vv) hi = md - 1; else lo = md + 1; }
+      return -1;
+    }
+    function zoneM(s) { return staAtM(s) >= 0 ? 'st' : (elevAtArc(st, clamp(s / 1000, 0, gL.total)) ? 'elev' : tKind); }
+
+    /* ============ 环境与光照 ============ */
+    var camZone = zoneM(sT + dir * 4);
+    var dayF = clamp((env.sky[1] - 0.03) / 0.62, 0, 1);
+    var amb, sunCol, fill, fogCol, fogK;
+    if (camZone === 'elev') {
+      var nt = env.night || dayF < 0.15;
+      amb = nt ? [0.20, 0.24, 0.34] : [0.50 + 0.10 * dayF, 0.53 + 0.10 * dayF, 0.60 + 0.08 * dayF];
+      sunCol = nt ? [0, 0, 0] : [0.44 * dayF, 0.40 * dayF, 0.32 * dayF];
+      fogCol = [env.sky[0], env.sky[1], env.sky[2]]; fogK = 0.0022;
+    } else if (camZone === 'st') {
+      amb = [0.50, 0.52, 0.56]; sunCol = [0, 0, 0];
+      fogCol = [0.050, 0.056, 0.068]; fogK = 0.0042;
+    } else {
+      amb = [0.34, 0.36, 0.41]; sunCol = [0, 0, 0];
+      fogCol = [0.020, 0.025, 0.036]; fogK = 0.0050;
+    }
+    if (view === 'cab') fill = [0.16, 0.16, 0.17]; else fill = [0.14, 0.15, 0.17];
+
+    /* ============ 车辆坐标系 ============ */
+    spRaw(sp, sT, _sr);
+    var oxT = _sr[0], oyT = _sr[1], txT = _sr[2], tyT = _sr[3], kT = _sr[4];
+    var ozT = -oyT, Fwx = dir * txT, Fwz = -dir * tyT, Rdx = -Fwz, Rdz = Fwx;
+    // 车体姿态（加速抬头 / 制动点头 / 弯道侧倾 / 轨缝起伏）
+    var pitchB = clamp(-(st.accel || 0) * 0.010, -0.015, 0.015);
+    var rollB = clamp(-(kT + 0.0006) * v * v * 0.020, -0.032, 0.032);
+    var cp = Math.cos(pitchB), spn = Math.sin(pitchB), cr = Math.cos(rollB), sr = Math.sin(rollB);
+    var F1x = Fwx * cp, F1y = spn, F1z = Fwz * cp, U1x = -Fwx * spn, U1y = cp, U1z = -Fwz * spn;
+    var R2x = Rdx * cr + U1x * sr, R2y = U1y * sr, R2z = Rdz * cr + U1z * sr;
+    var U2x = U1x * cr - Rdx * sr, U2y = U1y * cr, U2z = U1z * cr - Rdz * sr;
+    var bobY = 0.0045 * Math.min(1, v / 10) * Math.sin(2 * Math.PI * sT / 3.1);
+    var MT = [R2x, R2y, R2z, 0, U2x, U2y, U2z, 0, -F1x, -F1y, -F1z, 0, oxT, bobY, ozT, 1];
+    // 车体局部的轨道横向偏移（供车体/司机室随弯）
+    function latDev(bb) {
+      spRaw(sp, sT - dir * bb, _sr);
+      var wx = _sr[0] - oxT, wz = -_sr[1] - ozT;
+      return wx * Rdx + wz * Rdz;
+    }
+    function latAt(d) { return latDev(-d); }
+
+    /* ============ 相机（样条轨道系 + 阻尼平滑 + 侧倾 + 速度 FOV） ============ */
+    function camPos(sArc, dx, y) {
+      spRaw(sp, sArc, _sr);
+      var d = dir;
+      return [_sr[0] + d * _sr[3] * dx, y, -_sr[1] + d * _sr[2] * dx];
+    }
+    var aspect = W / Math.max(1, H);
+    var camT = st.cam || (st.cam = { init: false, tx: 0, ty: 0, tz: 0, roll: 0, expo: 1 });
+    var eye, tgt, fovBase;
+    spRaw(sp, sT + dir * 9, _sr);
+    var kCam = _sr[4];
+    var rollT = clamp(-(kCam + 0.0004) * v * v * 0.014, -0.026, 0.026) * (view === 'cab' ? 1 : 0.6);
     if (view === 'cab') {
-      qN([-1.05, 1.98, 0.075], [1.05, 1.98, 0.075], [1.05, 2.96, 0.075], [-1.05, 2.96, 0.075], [0, 0, 1], [0.60, 0.76, 0.92], 0.07);
-      qN([-0.34, 2.02, 0.065], [-0.20, 2.02, 0.065], [0.10, 2.92, 0.065], [-0.04, 2.92, 0.065], [0, 0, 1], [1, 1, 1], 0.045);
-      qN([0.16, 2.02, 0.065], [0.22, 2.02, 0.065], [0.44, 2.60, 0.065], [0.38, 2.60, 0.065], [0, 0, 1], [1, 1, 1], 0.035);
+      eye = camPos(sT - dir * 1.58, 0, CAB_EYE[1]);
+      var LA = clamp(11 + v * 2.6, 11, 64);
+      tgt = camPos(sT + dir * LA, 0, 1.02);
+      eye[1] += bobY * 0.8;
+      fovBase = 54;
+    } else if (view === 'front') {
+      eye = camPos(sT + dir * 8.2, -1.75, 2.25);
+      tgt = camPos(sT - dir * 4.5, 0.15, 1.75);
+      fovBase = 57;
+    } else {
+      eye = camPos(sT - dir * (TRAIN_LEN + 12), 1.05, 2.95);
+      tgt = camPos(sT - dir * (TRAIN_LEN * 0.7), 0.1, 2.0);
+      fovBase = 57;
     }
+    var edt = dt > 0 ? dt : 0.016;
+    if (!camT.init) { camT.tx = tgt[0]; camT.ty = tgt[1]; camT.tz = tgt[2]; camT.roll = rollT; camT.expo = 1; camT.init = true; }
+    var ka = 1 - Math.exp(-edt / 0.075), kr = 1 - Math.exp(-edt / 0.12);
+    camT.tx += (tgt[0] - camT.tx) * ka; camT.ty += (tgt[1] - camT.ty) * ka; camT.tz += (tgt[2] - camT.tz) * ka;
+    camT.roll += (rollT - camT.roll) * kr;
+    var expoT = camZone === 'st' ? 1.0 : camZone === 'elev' ? (env.night ? 1.06 : 1.0) : 0.93;
+    camT.expo += (expoT - camT.expo) * (1 - Math.exp(-edt / 0.28));
+    var fovDeg = fovBase + 4.5 * Math.min(1, v / 20);
+    var upV = nrm3v([-Rdx * camT.roll, 1, -Rdz * camT.roll]);
+    var viewM = lookAt(eye, [camT.tx, camT.ty, camT.tz], upV);
+    var mvp = mat4mul(persp(fovDeg * Math.PI / 180, aspect, 0.08, 900), viewM);
+    var sunW = nrm3v([0.42, 0.78, -0.46]);
+    var sunView = vDir(viewM, sunW);
+    var headW = camPos(sT + dir * 0.25, 0, 1.06);
+    var headPosV = vPoint(viewM, headW);
+    var headDirW = nrm3v([Fwx, -0.05, Fwz]);
+    var headDirV = vDir(viewM, headDirW);
+    var headCol = view === 'cab' ? [1.35, 1.26, 1.08] : (view === 'front' ? [0.55, 0.52, 0.45] : [0, 0, 0]), headRange = 170;
+
+    /* ============ 分块静态场景 ============ */
+    var lo = dir > 0 ? sT - 130 : sT - 640, hi = dir > 0 ? sT + 640 : sT + 130;
+    var cLo = Math.floor(lo / CHUNK), cHi = Math.floor(hi / CHUNK);
+    var cx = st._cx || (st._cx = {});
+    cx.st = st; cx.sp = sp; cx.T = T; cx.tKind = tKind; cx.overhead = overhead; cx.dir = dir; cx.stopM = stopM; cx.nSt = sa.length;
+    var lcr = hexRgb(st.lineColor || '#1f9944'); cx.lcRgb = [lcr[0] / 255, lcr[1] / 255, lcr[2] / 255];
+    var visible = [], ci;
+    for (ci = cLo; ci <= cHi; ci++) if (!st.chunks[ci]) st.chunks[ci] = buildChunk(cx, ci);
+    for (ci = cLo; ci <= cHi; ci++) visible.push(st.chunks[ci]);
+    for (var key in st.chunks) {
+      var ck = +key;
+      if (ck < cLo - 2 || ck > cHi + 2) { try { gl.deleteBuffer(st.chunks[key].buf); } catch (e) {} delete st.chunks[key]; }
+    }
+
+    /* ============ 动态几何：车体或司机室（局部系，dynT） ============ */
+    vp = 0; batches = []; curB = null; mat(0, 8); batch(null, 0);
+    var rainNow = !!env.rain;
+    var dCtx = { lcRgb: cx.lcRgb, overhead: overhead, doorFrac: st.doorAnim || 0, time: st.time || 0, rain: rainNow, control: st.control };
+    if (view === 'cab') buildCabLocal(st, T, dCtx); else buildTrainLocal(st, T, latAt, dCtx);
+    var mvpT = mat4mul(mvp, MT), mvT = mat4mul(viewM, MT);
+    function finishMesh(buf) {
+      if (curB) curB.end = vp; curB = null;
+      var bl = [];
+      for (var bi = 0; bi < batches.length; bi++) { var bb = batches[bi], cntF = bb.end - bb.start; if (cntF <= 0) continue; bl.push({ tex: bb.tex, kind: bb.kind, s: bb.start / VF, n: cntF / VF }); }
+      if (!buf) buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, VB.subarray(0, vp), gl.DYNAMIC_DRAW);
+      batches = []; curB = null;
+      return { n: vp / VF, batches: bl, buf: buf };
+    }
+    var meshT = finishMesh(st._bufT || (st._bufT = gl.createBuffer()));
+
+    /* ============ 动态几何：世界系（屏蔽门玻璃 / 上下车乘客） dynW ============ */
+    vp = 0; batches = []; mat(0, 8); batch(null, 0);
+    G_SP = sp; G_OX = oxT; G_OZ = ozT; G_DIR = dir;
+    var winA = dir > 0 ? sT - 100 : sT - 150, winB = dir > 0 ? sT + 150 : sT + 100;
+    var openK = st.doorOpen ? st.nextStop : -1, dF = clamp(st.doorAnim || 0, 0, 1);
+    // 屏蔽门玻璃（透明批）
+    batch(null, 1); mat(0.5, 70);
+    for (var sk = 0; sk < sa.length; sk++) {
+      var sKs = stopM[sk];
+      if (sKs + PL < winA || sKs - PL > winB) continue;
+      var gA = Math.max(sKs - PL, winA), gB = Math.min(sKs + PL, winB);
+      if (gB - gA < 2) continue;
+      for (var dg = gA; dg < gB - 0.01; dg += 1.5) {
+        var dg1 = Math.min(gB, dg + 1.5), mg = (dg + dg1) / 2, bay = false;
+        if (sk === openK && dF > 0.02) {
+          for (j = 0; j < TRAIN_DOORS.length; j++) {
+            var dsD = stopM[sk] - dir * TRAIN_DOORS[j];
+            if (Math.abs(mg - dsD) < 1.02 * dF) { bay = true; break; }
+          }
+        }
+        if (bay) continue;
+        qX(dg, dg1, 2.42, PLAT_Y + 0.10, 2.66, -1, C.paxGlass, 0.20);
+      }
+    }
+    // 上下车乘客（不透明批）
+    if (openK >= 0 && openK < sa.length && dF > 0.3 && (st.doorT || 0) > 0.55) {
+      batch(null, 0); mat(0.15, 14);
+      var sKo = stopM[openK], camS = sT;
+      var walkers = 0;
+      for (j = 0; j < TRAIN_DOORS.length && walkers < 8; j++) {
+        var dsO = sKo - dir * TRAIN_DOORS[j];
+        if (Math.abs(dsO - camS) > 46) continue;
+        for (var slot = 0; slot < 2 && walkers < 8; slot++) {
+          var dur = slot ? 1.25 : 1.05, stT = ((j * 0.37 + slot * 0.61) % 1) * 1.6, per = dur + 2.0;
+          var tt = (st.doorT - 0.55 - stT) % per; if (tt < 0) tt += per; if (tt > dur) continue;
+          var u = tt / dur, eu = u * u * (3 - 2 * u);
+          var wr = rng(hashStr(st.cityId + '|wk|' + j + '|' + slot));
+          var hw = 0.92 + wr() * 0.14, cw = (wr() * 9) | 0, pw = (wr() * 4) | 0, pcw = (wr() * 4) | 0, bagw = wr() < 0.3;
+          var wx, ws;
+          if (slot === 0) { // 下车：门 → 站台
+            wx = 2.72 + eu * 1.9; ws = dsO + dir * (0.25 + eu * (1.1 + (j % 3) * 0.7));
+          } else { // 上车：站台 → 门
+            wx = 4.9 - eu * 2.15; ws = dsO + dir * (2.5 - eu * 2.2);
+          }
+          paxFig(ws, wx, PLAT_Y + 0.012 * Math.abs(Math.sin(u * Math.PI * 4)), hw, PAX_COAT[cw], PAX_PANTS[pw], PAX_SKIN[pcw], PAX_HAIR[pcw], bagw, 0.11 * Math.sin(u * Math.PI * 4));
+          walkers++;
+        }
+      }
+    }
+    var meshW = finishMesh(st._bufW || (st._bufW = gl.createBuffer()));
+    var mvpW = mat4mul(mvp, matT(oxT, 0, ozT)), mvW = mat4mul(viewM, matT(oxT, 0, ozT));
+
+    /* ============ 动态几何：加性发光（壁灯/灯带/信号光晕/车灯） dynA ============ */
+    vp = 0; batches = []; mat(0, 8); batch(T.glow.tex, 2);
+    G_SP = sp; G_OX = oxT; G_OZ = ozT; G_DIR = dir;
+    var rw = [viewM[0], viewM[4], viewM[8]], uw = [viewM[1], viewM[5], viewM[9]];
+    var fwdC = [-viewM[2], -viewM[6], -viewM[10]];
+    function glowQuad(wx, wy, wz, size, r, g, b, al) {
+      var lx = wx - oxT, ly = wy, lz = wz - ozT;
+      var ax = rw[0] * size, ay = rw[1] * size, az = rw[2] * size, bx = uw[0] * size, by = uw[1] * size, bz = uw[2] * size;
+      qN([lx - ax - bx, ly - ay - by, lz - az - bz], [lx + ax - bx, ly + ay - by, lz + az - bz], [lx + ax + bx, ly + ay + by, lz + az + bz], [lx - ax + bx, ly - ay + by, lz - az + bz], [0, 0, 0], [r, g, b], al, [0, 0, 1, 0, 1, 1, 0, 1]);
+    }
+    var glowN = 0;
+    for (var gi = 0; gi < visible.length; gi++) {
+      var ch = visible[gi], lts = ch.lights;
+      for (var li2 = 0; li2 < lts.length; li2++) {
+        var Lt = lts[li2];
+        var wx = Lt.x + ch.ox, wy = Lt.y, wz = Lt.z + ch.oz;
+        var ddx = wx - eye[0], ddy = wy - eye[1], ddz = wz - eye[2], dd2 = ddx * ddx + ddy * ddy + ddz * ddz;
+        if (dd2 > 175 * 175) continue;
+        if (dd2 > 9 && (ddx * fwdC[0] + ddy * fwdC[1] + ddz * fwdC[2]) < -3) continue;
+        var dist = Math.sqrt(dd2);
+        var size = Lt.s * clamp(1.7 - dist / 210, 0.5, 1.7);
+        var att = Lt.a / (1 + dist * 0.022) * Math.exp(-dist * fogK * 0.55);
+        glowQuad(wx, wy, wz, size, Lt.r, Lt.g, Lt.b, att);
+        glowN++;
+      }
+    }
+    // 车头灯/尾灯光晕（车外视角）
+    if (view !== 'cab') {
+      for (var hl = -1; hl <= 1; hl += 2) {
+        var hp = camPos(sT + dir * 0.12, hl * 0.80, 1.09);
+        var gl2 = rl2(hp, eye, fwdC);
+        if (gl2) glowQuad(hp[0], hp[1], hp[2], 1.15, 1.0, 0.94, 0.80, 0.62 * gl2);
+      }
+      var tp2 = camPos(sT - dir * (TRAIN_LEN + 0.25), 0, 1.26);
+      var gl3 = rl2(tp2, eye, fwdC);
+      if (gl3) glowQuad(tp2[0], tp2[1], tp2[2], 1.5, 1.0, 0.22, 0.15, 0.34 * gl3);
+    }
+    var meshA = finishMesh(st._bufA || (st._bufA = gl.createBuffer()));
+    function rl2(p, eye2, fwd2) {
+      var dx = p[0] - eye2[0], dy = p[1] - eye2[1], dz = p[2] - eye2[2], d = Math.hypot(dx, dy, dz) || 1;
+      var dot = (dx * fwd2[0] + dy * fwd2[1] + dz * fwd2[2]) / d;
+      return dot > 0.05 ? clamp(dot * 1.4, 0, 1) : 0;
+    }
+    audioTickSafe(st, edt, camZone === 'circle' || camZone === 'box');
 
     /* ============ 上传并绘制 ============ */
-    if (curB) { curB.end = vp; curB = null; }
+    var _tDraw0 = performance.now();
+    if (_ms2) _ms2.build = _ms2.build * 0.9 + (_tDraw0 - _tStart) * 0.1;
+    var totalVerts = 0, totalBatches = 0;
+    for (ci = 0; ci < visible.length; ci++) { totalVerts += visible[ci].n; totalBatches += visible[ci].batches.length; }
+    totalVerts += meshT.n + meshW.n + meshA.n; totalBatches += meshT.batches.length + meshW.batches.length + meshA.batches.length;
+
     gl.clearColor(fogCol[0] * 0.85, fogCol[1] * 0.85, fogCol[2] * 0.85, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.disable(gl.CULL_FACE); gl.disable(gl.BLEND); gl.depthMask(true);
     gl.useProgram(G.prog);
-    gl.uniformMatrix4fv(L.uMVP, false, mvp);
+    gl.activeTexture(gl.TEXTURE0); gl.uniform1i(L.uTex, 0);
     gl.uniform3fv(L.uFog, fogCol); gl.uniform1f(L.uFogK, fogK); gl.uniform1f(L.uFogMax, 1);
     gl.uniform3fv(L.uAmb, amb); gl.uniform3fv(L.uSunDir, sunView); gl.uniform3fv(L.uSunCol, sunCol);
     gl.uniform3fv(L.uHeadPos, headPosV); gl.uniform3fv(L.uHeadDir, headDirV); gl.uniform3fv(L.uHeadCol, headCol);
     gl.uniform1f(L.uHeadRange, headRange); gl.uniform3fv(L.uFill, fill);
-    gl.bindBuffer(gl.ARRAY_BUFFER, G.buf);
-    gl.bufferData(gl.ARRAY_BUFFER, VB.subarray(0, vp), gl.DYNAMIC_DRAW);
-    gl.enableVertexAttribArray(L.aPos); gl.vertexAttribPointer(L.aPos, 3, gl.FLOAT, false, 48, 0);
-    gl.enableVertexAttribArray(L.aNrm); gl.vertexAttribPointer(L.aNrm, 3, gl.FLOAT, false, 48, 12);
-    gl.enableVertexAttribArray(L.aCol); gl.vertexAttribPointer(L.aCol, 4, gl.FLOAT, false, 48, 24);
-    gl.enableVertexAttribArray(L.aUV); gl.vertexAttribPointer(L.aUV, 2, gl.FLOAT, false, 48, 40);
-    gl.activeTexture(gl.TEXTURE0); gl.uniform1i(L.uTex, 0);
-    var drawList = function (blend) {
-      for (var bi3 = 0; bi3 < batches.length; bi3++) {
-        var bb3 = batches[bi3]; if ((bb3.kind === 1) !== blend) continue;
-        var cnt = (bb3.end - bb3.start) / 12; if (cnt <= 0) continue;
-        gl.uniform1f(L.uUseTex, bb3.tex ? 1 : 0);
-        gl.uniform1f(L.uAlphaTest, 0);
-        gl.bindTexture(gl.TEXTURE_2D, bb3.tex ? bb3.tex : G.white);
-        gl.drawArrays(gl.TRIANGLES, bb3.start / 12, cnt);
+    gl.uniform3fv(L.uSky, fogCol); gl.uniform1f(L.uExpo, camT.expo);
+    gl.uniform1f(L.uWet, env.rain ? 0.65 : 0);
+    gl.uniform3f(L.uUpV, viewM[4], viewM[5], viewM[6]);
+    gl.uniform1f(L.uAlphaTest, 0);
+
+    function bindAttribs() {
+      gl.enableVertexAttribArray(L.aPos); gl.vertexAttribPointer(L.aPos, 3, gl.FLOAT, false, VBYTES, 0);
+      gl.enableVertexAttribArray(L.aNrm); gl.vertexAttribPointer(L.aNrm, 3, gl.FLOAT, false, VBYTES, 12);
+      gl.enableVertexAttribArray(L.aCol); gl.vertexAttribPointer(L.aCol, 4, gl.FLOAT, false, VBYTES, 24);
+      gl.enableVertexAttribArray(L.aUV); gl.vertexAttribPointer(L.aUV, 2, gl.FLOAT, false, VBYTES, 40);
+      gl.enableVertexAttribArray(L.aMat); gl.vertexAttribPointer(L.aMat, 2, gl.FLOAT, false, VBYTES, 48);
+    }
+    function drawMesh(buf, mesh, mvpM, mvM, kind) {
+      if (!mesh || !mesh.n) return;
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf); bindAttribs();
+      gl.uniformMatrix4fv(L.uMVP, false, mvpM);
+      gl.uniformMatrix4fv(L.uMV, false, mvM);
+      for (var bi = 0; bi < mesh.batches.length; bi++) {
+        var bb = mesh.batches[bi]; if (bb.kind !== kind || bb.n <= 0) continue;
+        gl.uniform1f(L.uUseTex, bb.tex ? 1 : 0);
+        gl.bindTexture(gl.TEXTURE_2D, bb.tex || G.white);
+        gl.drawArrays(gl.TRIANGLES, bb.s, bb.n);
       }
-    };
-    drawList(false);
-    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
-    drawList(true);
+    }
+    var mvRo = null;
+    function drawChunks(kind) {
+      for (var cj = 0; cj < visible.length; cj++) {
+        var ch2 = visible[cj], bs2 = ch2.batches, any = false;
+        for (var bj = 0; bj < bs2.length; bj++) if (bs2[bj].kind === kind) { any = true; break; }
+        if (!any) continue;
+        if (!mvRo) { mvRo = []; }
+        gl.bindBuffer(gl.ARRAY_BUFFER, ch2.buf); bindAttribs();
+        gl.uniformMatrix4fv(L.uMVP, false, mvRo[cj]);
+        gl.uniformMatrix4fv(L.uMV, false, mvViewRo[cj]);
+        for (bj = 0; bj < bs2.length; bj++) {
+          var b3 = bs2[bj]; if (b3.kind !== kind) continue;
+          gl.uniform1f(L.uUseTex, b3.tex ? 1 : 0);
+          gl.bindTexture(gl.TEXTURE_2D, b3.tex || G.white);
+          gl.drawArrays(gl.TRIANGLES, b3.s, b3.n);
+        }
+      }
+    }
+    // 预计算每块 mvp（裁剪空间）与 mv（视图空间，用于光照/雾）
+    mvRo = []; var mvViewRo = [];
+    for (ci = 0; ci < visible.length; ci++) { var mT0 = matT(visible[ci].ox, 0, visible[ci].oz); mvRo.push(mat4mul(mvp, mT0)); mvViewRo.push(mat4mul(viewM, mT0)); }
+
+    // 1) 不透明
+    drawChunks(0);
+    drawMesh(st._bufT, meshT, mvpT, mvT, 0);
+    drawMesh(st._bufW, meshW, mvpW, mvW, 0);
+    // 2) 加性发光
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE); gl.depthMask(false);
+    gl.uniform3fv(L.uAmb, [0, 0, 0]); gl.uniform3fv(L.uSunCol, [0, 0, 0]); gl.uniform3fv(L.uHeadCol, [0, 0, 0]); gl.uniform3fv(L.uFill, [0, 0, 0]);
+    gl.uniform1f(L.uFogMax, 0);
+    drawMesh(st._bufA, meshA, mvpW, mvW, 2);
+    // 3) 透明玻璃与雨滴
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.uniform3fv(L.uAmb, amb); gl.uniform3fv(L.uSunCol, sunCol); gl.uniform3fv(L.uHeadCol, headCol); gl.uniform3fv(L.uFill, fill);
+    gl.uniform1f(L.uFogMax, 1);
+    drawChunks(1);
+    drawMesh(st._bufT, meshT, mvpT, mvT, 1);
+    drawMesh(st._bufW, meshW, mvpW, mvW, 1);
     gl.depthMask(true); gl.disable(gl.BLEND);
 
-    st._dbg = { verts: vp / 12, batches: batches.length, view: view, zone: camZone, tKind: tKind };
+    st._dbg = { verts: totalVerts, batches: totalBatches, view: view, zone: camZone, tKind: tKind, chunks: visible.length, lights: glowN, glow: meshA.n, fov: Math.round(fovDeg) };
+    if (_ms2) _ms2.draw = _ms2.draw * 0.9 + (performance.now() - _tDraw0) * 0.1;
 
     // —— HUD ——
     var kmh = Math.round(st.v * 3.6);
@@ -9411,8 +9865,8 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     st.els.limit.textContent = 'ATP ' + st.limitKmh + (st.limitKmh < ((st.line.vmax || 80)) ? '' : ' km/h');
     st.els.door.disabled = st.doorOpen ? false : !(st.v < 0.05 && Math.abs(st.dRem || 99) <= 2.2 && st.nextStop >= 0 && st.nextStop < st.nSt);
     if (st.els.view && st.els.view.dataset.v !== view) { st.els.view.dataset.v = view; st.els.view.textContent = '视角·' + VIEW_LABEL[view]; }
-    void dt; void c2; void d2;
   }
+  function audioTickSafe(st, dt, tunnel) { try { audTick(st, dt, tunnel); } catch (e) {} }
 
   function hardStop() {
     if (!S) return;
@@ -9421,9 +9875,15 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     try { cancelAnimationFrame(st.raf); } catch (e) {}
     try { if (st.root && st.root.parentNode) st.root.parentNode.removeChild(st.root); } catch (e) {}
     try {
-      var gl = st.G && st.G.gl; if (gl) { for (var k in live) { try { gl.deleteTexture(live[k].tex); } catch (e2) {} } }
+      var gl = st.G && st.G.gl;
+      if (gl) {
+        for (var k in live) { try { gl.deleteTexture(live[k].tex); } catch (e2) {} }
+        if (st.chunks) for (var ck in st.chunks) { try { gl.deleteBuffer(st.chunks[ck].buf); } catch (e4) {} }
+        try { if (st._bufT) gl.deleteBuffer(st._bufT); if (st._bufW) gl.deleteBuffer(st._bufW); if (st._bufA) gl.deleteBuffer(st._bufA); } catch (e5) {}
+      }
     } catch (e3) {}
     live = {};
+    try { audStop(st); } catch (e6) {}
     if (st.resultOpen) { /* 已保存 */ }
     var rec = loadRec()[st.cityId];
     if (window.__metro && window.__metro.toast && st.stops.length) {
@@ -9435,6 +9895,7 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     if (!st || !st.active) return;
     var i = VIEWS.indexOf(st.view || 'cab');
     st.view = VIEWS[(i + 1) % VIEWS.length];
+    if (st.cam) st.cam.init = false;
     if (st.els && st.els.view) { st.els.view.dataset.v = st.view; st.els.view.textContent = '视角·' + VIEW_LABEL[st.view]; }
     setMsg(st, '视角 · ' + VIEW_LABEL[st.view] + '（C 键 / 点「视角」切换）', '', 1500);
   }
@@ -9523,10 +9984,11 @@ textarea.imp { width: 100%; min-height: 64px; border: 1px solid var(--line); bor
     stop: function () { hardStop(); },
     signCanvas: function (city, opt) { return { board: boardCanvas(city, opt || SAMPLE_SIGN[city] || SAMPLE_SIGN.sz, 640, 320), strip: stripCanvas(city, opt || SAMPLE_SIGN[city] || SAMPLE_SIGN.sz, 1024, 96) }; },
     SIGNS: SIGN,
-    _state: function () { return S ? { lineId: S.lineId, dir: S.dir, s: S.s, v: S.v, nextStop: S.nextStop, dRem: S.dRem, doorOpen: S.doorOpen, stops: S.stops.slice(), sessionScore: S.sessionScore, resultOpen: S.resultOpen, active: S.active, limitKmh: S.limitKmh, control: S.control, elev: elevAtArc(S, S.arcCur), arc: S.arcCur, view: S.view || 'cab', views: VIEWS.slice() } : null; },
-    _setView: function (v) { if (S && VIEWS.indexOf(v) >= 0) { S.view = v; if (S.els && S.els.view) { S.els.view.dataset.v = v; S.els.view.textContent = '视角·' + VIEW_LABEL[v]; } return true; } return false; },
+    _state: function () { return S ? { lineId: S.lineId, dir: S.dir, s: S.s, v: S.v, nextStop: S.nextStop, dRem: S.dRem, doorOpen: S.doorOpen, stops: S.stops.slice(), sessionScore: S.sessionScore, resultOpen: S.resultOpen, active: S.active, limitKmh: S.limitKmh, control: S.control, elev: elevAtArc(S, S.arcCur), arc: S.arcCur, view: S.view || 'cab', views: VIEWS.slice(), doorAnim: S.doorAnim || 0, accel: S.accel || 0 } : null; },
+    _setView: function (v) { if (S && VIEWS.indexOf(v) >= 0) { S.view = v; if (S.cam) S.cam.init = false; if (S.els && S.els.view) { S.els.view.dataset.v = v; S.els.view.textContent = '视角·' + VIEW_LABEL[v]; } return true; } return false; },
     _dbg: function () { return S ? S._dbg : null; },
-    _warp: function (sM, vv) { if (!S) return; S.s = Math.max(0, sM); S.arcCur = clamp(S.arc0 + S.dir * S.s / 1000, 0, S.gL.total); if (vv != null) S.v = vv; S._readyMsg = false; S._overshootMsg = false; },
+    _ms: function () { return S ? S._ms : null; },
+    _warp: function (sM, vv) { if (!S) return; S.s = Math.max(0, sM); S.arcCur = clamp(S.arc0 + S.dir * S.s / 1000, 0, S.gL.total); if (vv != null) S.v = vv; S._readyMsg = false; S._overshootMsg = false; if (S.cam) S.cam.init = false; },
     _step: function (dt) { if (S) stepSim(S, dt); },
     _debug: function () { return S ? { elev: elevAtArc(S, S.arcCur), arc: S.arcCur, v: S.v, s: S.s } : null; }
   };
