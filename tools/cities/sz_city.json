@@ -1,0 +1,150 @@
+{
+  "id": "sz",
+  "name": "深圳",
+  "accent": "#1f9944",
+  "logoName": "深圳地铁",
+  "logoEn": "SHENZHEN METRO",
+  "climate": {
+    "id": "sz",
+    "name": "深圳",
+    "alertPrefix": "深圳市气象台",
+    "monthlyTemp": [
+      15,
+      17,
+      20,
+      24,
+      27,
+      29,
+      30,
+      30,
+      29,
+      26,
+      22,
+      18
+    ],
+    "windBase": 2,
+    "weights": [
+      {
+        "clear": 5,
+        "cloudy": 3,
+        "overcast": 2,
+        "rain": 1,
+        "storm": 0,
+        "wind": 2,
+        "fog": 1,
+        "heat": 0
+      },
+      {
+        "clear": 4,
+        "cloudy": 3,
+        "overcast": 3,
+        "rain": 2,
+        "storm": 0,
+        "wind": 2,
+        "fog": 3,
+        "heat": 0
+      },
+      {
+        "clear": 2,
+        "cloudy": 3,
+        "overcast": 4,
+        "rain": 3,
+        "storm": 1,
+        "wind": 1,
+        "fog": 5,
+        "heat": 0
+      },
+      {
+        "clear": 2,
+        "cloudy": 3,
+        "overcast": 4,
+        "rain": 4,
+        "storm": 2,
+        "wind": 1,
+        "fog": 4,
+        "heat": 1
+      },
+      {
+        "clear": 2,
+        "cloudy": 3,
+        "overcast": 3,
+        "rain": 5,
+        "storm": 3,
+        "wind": 1,
+        "fog": 1,
+        "heat": 2
+      },
+      {
+        "clear": 2,
+        "cloudy": 2,
+        "overcast": 3,
+        "rain": 6,
+        "storm": 4,
+        "wind": 2,
+        "fog": 0,
+        "heat": 4
+      },
+      {
+        "clear": 3,
+        "cloudy": 2,
+        "overcast": 2,
+        "rain": 5,
+        "storm": 5,
+        "wind": 4,
+        "fog": 0,
+        "heat": 5
+      },
+      {
+        "clear": 3,
+        "cloudy": 2,
+        "overcast": 2,
+        "rain": 5,
+        "storm": 5,
+        "wind": 5,
+        "fog": 0,
+        "heat": 5
+      },
+      {
+        "clear": 3,
+        "cloudy": 2,
+        "overcast": 3,
+        "rain": 4,
+        "storm": 3,
+        "wind": 5,
+        "fog": 0,
+        "heat": 4
+      },
+      {
+        "clear": 4,
+        "cloudy": 3,
+        "overcast": 2,
+        "rain": 2,
+        "storm": 1,
+        "wind": 3,
+        "fog": 0,
+        "heat": 2
+      },
+      {
+        "clear": 5,
+        "cloudy": 3,
+        "overcast": 2,
+        "rain": 1,
+        "storm": 0,
+        "wind": 2,
+        "fog": 1,
+        "heat": 0
+      },
+      {
+        "clear": 5,
+        "cloudy": 3,
+        "overcast": 2,
+        "rain": 1,
+        "storm": 0,
+        "wind": 3,
+        "fog": 0,
+        "heat": 0
+      }
+    ]
+  },
+  "logoFile": "logos/sz.png"
+}

@@ -22,6 +22,7 @@ const hav = (a, b) => {
 };
 const toSec = s => { const p = String(s).split(':'); return (+p[0]) * 3600 + (+p[1]) * 60; };
 const round2 = v => Math.round(v * 100) / 100;
+const round6 = v => Math.round(v * 1e6) / 1e6;
 
 // OSM 站点坐标索引（WGS84，与深圳 data.js 坐标系一致）
 const OSM_ST = {};
@@ -90,6 +91,24 @@ for (const L of OFFICIAL) {
   }
 }
 if (missing.length) console.log('  OSM 缺失站按相邻插值补齐:', missing.join('、'));
+
+// ---------- 真实轨道几何：Overpass 关系链按站间弧长切片（tools/cities/track/cd.json）----------
+// 区间几何 = 相邻两站在真实轨道链上的弧长区间；站名坐标 = 各线站台投影点均值
+const TRACKLIB = require('./lib/track.js');
+const TRACK = TRACKLIB.loadTrack('cd');
+const RESOLVED = {};
+if (TRACK && TRACK.lines) {
+  const acc = {}, cnt = {};
+  for (const def of OFFICIAL) {
+    const tl = TRACK.lines[def.id];
+    if (!tl) continue;
+    const rl = TRACKLIB.resolveLine({ tl, stations: def.stations, alias: ALIAS, coords: COORD, stFix: (TRACK.stFix && TRACK.stFix[def.id]) || {} });
+    RESOLVED[def.id] = rl;
+    def.stations.forEach((n, i) => { const p = rl.snaps[i]; acc[n] = acc[n] || [0, 0]; acc[n][0] += p[0]; acc[n][1] += p[1]; cnt[n] = (cnt[n] || 0) + 1; });
+  }
+  for (const n in acc) COORD[n] = [acc[n][0] / cnt[n], acc[n][1] / cnt[n]];
+  console.log('  [轨道链] 已接入线路', Object.keys(RESOLVED).length, '/', OFFICIAL.length);
+}
 
 function buildChain(ways) {
   let arr = ways.map(w => w.slice()).filter(w => w.length >= 2);
@@ -233,41 +252,17 @@ for (const def of OFFICIAL) {
   const sum = segKm.reduce((a, b) => a + b, 0);
   segKm[segKm.length - 1] = round2(segKm[segKm.length - 1] + def.km - sum);
 
-  // 逐段匹配 OSM 轨道几何切片（不达标段回退两站直线）
-  const geo = []; let geoOk = 0, geoLine = 0;
-  const rawWays = (OSM_LINE[def.no] || OSM_LINE[String(def.no)] || []).filter(w => w && w.length >= 2);
-  const PW = rawWays.map(prepWay);
+  // 区间几何：真实轨道链切片（相邻两站弧长区间）；输出平铺 [lng,lat,...]
+  const rl = RESOLVED[def.id];
+  const geo = [];
+  if (!rl) throw new Error('缺少轨道链数据: ' + def.id);
   for (let i = 0; i + 1 < names.length; i++) {
-    const A = [coords[i][1], coords[i][0]], B = [coords[i + 1][1], coords[i + 1][0]]; // [lng, lat]
-    const straight = hav(A, B);
-    const official = segKm[i] * 1000;
-    let best = null;
-    for (const P of PW) {
-      const pa = projWay(P, A), pb = projWay(P, B);
-      const e = pa.d + pb.d;
-      if (e > 500) continue;
-      const run = Math.abs(pb.arc - pa.arc);
-      if (run < 30) continue;
-      const loLim = Math.min(straight * 0.55, official * 0.55) - 80;
-      const hiLim = Math.max(straight * 2.4, official * 2.2) + 300;
-      if (run < loLim || run > hiLim) continue;
-      const score = e + Math.abs(run - Math.max(straight, official * 0.8)) * 0.5;
-      if (!best || score < best.score) best = { score, P, pa, pb, run };
-    }
-    let g = null;
-    if (best) {
-      g = sliceWay(best.P, best.pa.arc, best.pb.arc);
-      if (g.length >= 4) {
-        g[0] = A[0]; g[1] = A[1];
-        g[g.length - 2] = B[0]; g[g.length - 1] = B[1];
-        const L = polyLen(g);
-        if (L < Math.min(straight * 0.45, official * 0.45) || L > Math.max(straight * 2.6, official * 2.4) + 400) g = null;
-      }
-    }
-    if (!g) { g = [A[0], A[1], B[0], B[1]]; geoLine++; } else geoOk++;
+    const g = rl.seg(i);
+    const sa = rl.snaps[i], sb = rl.snaps[i + 1];
+    g[0] = round6(sa[1]); g[1] = round6(sa[0]); g[g.length - 2] = round6(sb[1]); g[g.length - 1] = round6(sb[0]);
     geo.push(g);
   }
-  console.log('  ' + def.name + ' 几何切段 ' + geo.length + '（OSM ' + geoOk + ' 段 · 直线回退 ' + geoLine + ' 段）');
+  console.log('  ' + def.name.padEnd(8) + ' 站 ' + String(names.length).padStart(2) + ' 段 ' + String(geo.length).padStart(2) + ' 几何比 ' + (geo.reduce((tt, g) => tt + polyLen(g), 0) / 1000 / def.km).toFixed(2) + ' [轨道链] 投影补位站 ' + (rl.resolvedByProj.length ? rl.resolvedByProj.join('、') : '无'));
   for (let i = 0; i < segKm.length; i++) {
     if (ELEVATED_NAMES.has(names[i]) && ELEVATED_NAMES.has(names[i + 1])) elevated.push(def.id + ':' + i);
   }

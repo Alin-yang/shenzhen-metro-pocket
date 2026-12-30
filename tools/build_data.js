@@ -75,9 +75,22 @@ const stMap = {};
 // 8号线首站并入莲塘（与2号线贯通运营的接轨点）
 const FIX = { L8: ['莲塘'].concat(OFFICIAL.find(l => l.id === 'L8').stations) };
 
+// 真实轨道几何：Overpass 关系链按站间弧长切片（tools/cities/track/sz.json，17 条线全覆盖）
+// 区间几何 = 相邻两站在真实轨道链上的弧长区间；线形完全贴合真实轨道，站名坐标取各线站台投影均值
+const TRACKLIB = require('./lib/track.js');
+const TRACK = TRACKLIB.loadTrack('sz');
+const SNAP_ACC = {};
+const round6 = v => Math.round(v * 1e6) / 1e6;
+
 for (const def of OFFICIAL) {
   const names = FIX[def.id] || def.stations.slice();
-  const coords = names.map(n => coordOf(n, def));
+  let coords = names.map(n => coordOf(n, def));
+  let rl = null;
+  if (TRACK && TRACK.lines && TRACK.lines[def.id]) {
+    const cmap = {}; names.forEach((n, i) => { cmap[n] = coords[i]; });
+    rl = TRACKLIB.resolveLine({ tl: TRACK.lines[def.id], stations: names, alias: {}, coords: cmap, stFix: (TRACK.stFix && TRACK.stFix[def.id]) || {} });
+    coords = rl.snaps;
+  }
   let raw = 0; const rawSegs = [];
   for (let i = 1; i < names.length; i++) { const d = haversine(coords[i - 1], coords[i]); rawSegs.push(d); raw += d; }
   const realKm = def.id === 'L8' ? def.km + 1.2 : def.km; // 含莲塘—梧桐山南接轨段
@@ -91,9 +104,23 @@ for (const def of OFFICIAL) {
   if (geoL && geoL.segs && geoL.segs.length === segKm.length) {
     for (let i = 0; i < segKm.length; i++) { const f = geoL.segs[i]; let s = 0; for (let k = 0; k + 3 < f.length; k += 2) s += haversine([f[k + 1], f[k]], [f[k + 3], f[k + 2]]); segKm[i] = Math.round(s * 100) / 100; }
   }
+  // 轨道链切片：区间几何与区间里程均取真实轨迹
+  let rgeo = null;
+  if (rl) {
+    rgeo = [];
+    for (let i = 0; i + 1 < names.length; i++) {
+      const g = rl.seg(i); const sa = rl.snaps[i], sb = rl.snaps[i + 1];
+      g[0] = round6(sa[1]); g[1] = round6(sa[0]); g[g.length - 2] = round6(sb[1]); g[g.length - 1] = round6(sb[0]);
+      let sl = 0; for (let k = 0; k + 3 < g.length; k += 2) sl += haversine([g[k + 1], g[k]], [g[k + 3], g[k + 2]]);
+      segKm[i] = Math.round(sl * 100) / 100;
+      rgeo.push(g);
+    }
+  }
   const kmTrue = segKm.reduce((a, b) => a + b, 0);
 
+  if (rl) console.log('  ' + def.id.padEnd(4) + ' ' + def.name.padEnd(8) + ' 站 ' + String(names.length).padStart(2) + ' 段 ' + String(rgeo.length).padStart(2) + ' 几何比 ' + (kmTrue / realKm).toFixed(2) + ' [轨道链]');
   names.forEach((n, i) => {
+    if (rl) { const p = rl.snaps[i]; const a = SNAP_ACC[n] || (SNAP_ACC[n] = [0, 0, 0]); a[0] += p[0]; a[1] += p[1]; a[2]++; }
     if (!stMap[n]) {
       const meta = OLD[n] ? [OLD[n].weight, OLD[n].type] : (EXTRA_META[n] || [1.3, 'res']);
       stMap[n] = { name: n, lat: coords[i][0], lng: coords[i][1], weight: meta[0], type: meta[1], lines: [] };
@@ -104,13 +131,15 @@ for (const def of OFFICIAL) {
     id: def.id, no: def.no, name: def.name, nick: def.nick,
     color: def.color, colorName: def.colorName, vmax: def.vmax, consist: def.consist,
     km: Math.round(kmTrue * 100) / 100, stations: names, segKm,
-    geo: geoL ? geoL.segs : null,
+    geo: rgeo || (geoL ? geoL.segs : null),
     op: def.op ? { out: def.op.out.map(toSec), in: def.op.in.map(toSec) } : null,
   });
 }
 
-// OSM 真实站点坐标修正（站点圆点落在真实轨道旁）
-if (GEO_SHAPES && GEO_SHAPES.stations) { for (const n in GEO_SHAPES.stations) { if (stMap[n]) { stMap[n].lat = GEO_SHAPES.stations[n][0]; stMap[n].lng = GEO_SHAPES.stations[n][1]; } } }
+// 轨道链线路：站名坐标 = 各线站台投影点均值（真实换乘站多线站台有间距，取均值落在站体中心）
+for (const n in SNAP_ACC) { const a = SNAP_ACC[n]; if (stMap[n]) { stMap[n].lat = Math.round(a[0] / a[2] * 10000) / 10000; stMap[n].lng = Math.round(a[1] / a[2] * 10000) / 10000; } }
+// OSM 真实站点坐标修正（未接入轨道链的站点）
+if (GEO_SHAPES && GEO_SHAPES.stations) { for (const n in GEO_SHAPES.stations) { if (stMap[n] && !SNAP_ACC[n]) { stMap[n].lat = GEO_SHAPES.stations[n][0]; stMap[n].lng = GEO_SHAPES.stations[n][1]; } } }
 
 // 换乘站权重抬升
 for (const n in stMap) {
@@ -187,11 +216,11 @@ const PARAMS = {
   dwellMaxSec: 90,
   boardPerSec: 38,
   transferSec: 240,
-  capPerPlatform: { normal: 18000, interchange: 22000, hub: 30000 },
-  maxPlatforms: { normal: 6, interchange: 18, hub: 36 },
+  capPerPlatform: { normal: 7000, interchange: 10000, hub: 13000 },
+  maxPlatforms: { normal: 4, interchange: 8, hub: 12 },
   initPlatforms: { normal: 2, interchange: 3, hub: 4 },
   platformCost: { normal: 300000, interchange: 600000, hub: 1000000 },
-  platformGrowth: 1.25,
+  platformGrowth: 1.2,
   minHeadwaySec: 120,
   maxHeadwaySec: 480,
   hourlyCurve: [0.10, 0.08, 0.05, 0.05, 0.08, 0.25, 0.65, 1.55, 2.00, 1.45, 0.95, 0.85, 0.90, 0.82, 0.80, 0.88, 1.05, 1.85, 2.10, 1.55, 1.10, 0.85, 0.60, 0.35],
@@ -207,7 +236,12 @@ function fare(km) {
   return 6 + Math.ceil((km - 24) / 8);
 }
 
-const MetroData = { CITY: { name: '深圳' }, LINES: lines, STATIONS: stMap, STATIONS_LIST: stationList, TRAINS, TASKS, PARAMS, fare };
+// 城市标识与气候配置（tools/cities/sz_city.json；官方标志 tools/cities/logos/sz.png 内联）
+const CITY = JSON.parse(fs.readFileSync(path.join(__dirname, 'cities/sz_city.json'), 'utf8'));
+if (CITY.logoFile) { CITY.logo = '<img class="brand-img" alt="' + CITY.logoName + '" src="data:image/png;base64,' + fs.readFileSync(path.join(__dirname, 'cities', CITY.logoFile)).toString('base64') + '">'; delete CITY.logoFile; }
+// 高架 / 露天区间（按站序索引，与官方高架段一致）
+const ELEVATED_SEGS = ["L3:15","L3:16","L3:17","L3:18","L3:19","L3:20","L3:21","L3:22","L3:23","L3:24","L3:25","L3:26","L3:27","L3:28","L3:29","L3:30","L3:31","L3:32","L3:33","L3:34","L3:35","L3:36","L4:8","L4:9","L4:10","L4:11","L4:12","L4:13","L4:14","L4:15","L4:16","L4:17","L4:18","L4:19","L4:20","L4:21","L6:10","L6:11","L6:12","L6:13","L6:14","L6:15","L6:16","L6:17","L6:18","L6:19","L6:20","L6:21","L6:22","L6B:3","L6B:4","L6B:5","L14:12","L14:13","L14:14","L14:15","L14:16","L16:14","L16:15","L16:16","L16:17","L16:18","L16:19","L16:20","L16:21","L16:22","L16:23","L16:24","L16:25","L16:26","L16:27","L16:28","L16:29","L16:30","L20:0","L20:1","L20:2","L20:3"];
+const MetroData = { CITY, LINES: lines, STATIONS: stMap, STATIONS_LIST: stationList, TRAINS, TASKS, PARAMS, ELEVATED_SEGS, fare };
 const out = `/* 深圳地铁运营模拟 · 口袋地铁数据（官方线网，生成于 ${new Date().toISOString().slice(0, 10)}）\n * 线号/别名/标志色/站序来源：深圳市交通运输局、深圳地铁官网、百度百科；坐标仅用于示意。\n * 生成脚本：tools/build_data.js */\n(function (root) {\n  'use strict';\n  const MetroData = ${JSON.stringify(MetroData)};\n  MetroData.fare = function (km) { if (km <= 4) return 2; if (km <= 12) return 2 + Math.ceil((km - 4) / 4); if (km <= 24) return 4 + Math.ceil((km - 12) / 6); return 6 + Math.ceil((km - 24) / 8); };\n  root.MetroData = MetroData;\n  if (typeof module !== 'undefined' && module.exports) module.exports = MetroData;\n})(typeof window !== 'undefined' ? window : globalThis);\n`;
 fs.writeFileSync(path.join(__dirname, '..', 'data.js'), out);
 console.log('lines', lines.length, 'stations', stationList.length, 'segments', lines.reduce((a, l) => a + l.segKm.length, 0), 'size', (out.length / 1024).toFixed(1) + 'KB');

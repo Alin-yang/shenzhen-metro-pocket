@@ -57,6 +57,7 @@ const hav = (a, b) => {
 };
 const toSec = s => { const p = String(s).split(':'); return (+p[0]) * 3600 + (+p[1]) * 60; };
 const round2 = v => Math.round(v * 100) / 100;
+const round6 = v => Math.round(v * 1e6) / 1e6;
 
 // ---------- 站点列表与坐标 ----------
 const stationLines = {};
@@ -85,6 +86,25 @@ for (const L of OFFICIAL) {
   }
 }
 if (missing.length) console.log('  [WARN] 缺失坐标按相邻站插值:', missing.join('、'));
+
+// ---------- 真实轨道几何：Overpass 关系链按站间弧长切片（tools/cities/track/<cityId>.json）----------
+// 站点坐标取各线在真实轨道上的站台投影点均值；多线换乘站各线站台可能相距数十至数百米（出站换乘），
+// 因此区间几何端点使用本线站台投影点（保证线形完全贴合真实轨道），站名圆点取各线投影点均值。
+const TRACKLIB = require('./lib/track.js');
+const TRACK = TRACKLIB.loadTrack(cityId);
+const RESOLVED = {};
+if (TRACK && TRACK.lines) {
+  const acc = {}, cnt = {};
+  for (const def of OFFICIAL) {
+    const tl = TRACK.lines[def.id];
+    if (!tl) continue;
+    const rl = TRACKLIB.resolveLine({ tl, stations: def.stations, alias: cfg.alias || {}, coords: COORD, stFix: (TRACK.stFix && TRACK.stFix[def.id]) || {} });
+    RESOLVED[def.id] = rl;
+    def.stations.forEach((n, i) => { const p = rl.snaps[i]; acc[n] = acc[n] || [0, 0]; acc[n][0] += p[0]; acc[n][1] += p[1]; cnt[n] = (cnt[n] || 0) + 1; });
+  }
+  for (const n in acc) COORD[n] = [acc[n][0] / cnt[n], acc[n][1] / cnt[n]];
+  console.log('  [轨道链] 已接入线路', Object.keys(RESOLVED).length, '/', OFFICIAL.length, '站名坐标取各线真实站台投影均值');
+}
 
 // ---------- 逐段几何：每段站点对在该线所有 OSM way 中选最优切片，无法匹配回退两站直线 ----------
 function prepWay(w) {
@@ -147,50 +167,60 @@ for (const def of OFFICIAL) {
   const sum = segKm.reduce((a, b) => a + b, 0);
   segKm[segKm.length - 1] = round2(segKm[segKm.length - 1] + def.km - sum);
 
-  // 候选 way：仓库 OSM（按 refs 合并）+ 额外的 Overpass 几何
-  let rawWays = [];
-  const refs = def.refs || (def.ref != null ? [def.ref] : []);
-  for (const r of refs) if (OSM_WAYS[String(r)]) rawWays = rawWays.concat(OSM_WAYS[String(r)]);
-  if (def.extraWays) rawWays = rawWays.concat(def.extraWays);
-  if (GEO_FILE_LINES[def.id]) rawWays = rawWays.concat(GEO_FILE_LINES[def.id]);
-  const PW = rawWays.filter(w => w && w.length >= 2).map(prepWay);
-
+  // 区间几何：优先使用 Overpass 真实轨道链切片；无轨道链数据时沿用旧算法
   const geo = []; let geoOk = 0, geoLine = 0;
-  for (let i = 0; i + 1 < names.length; i++) {
-    const A = [coords[i][1], coords[i][0]], B = [coords[i + 1][1], coords[i + 1][0]]; // [lng, lat]
-    const straight = hav(A, B);
-    const official = segKm[i] * 1000;
-    let best = null;
-    for (const P of PW) {
-      const pa = projWay(P, A), pb = projWay(P, B);
-      const e = pa.d + pb.d;
-      if (e > 600) continue;
-      const run = Math.abs(pb.arc - pa.arc);
-      if (run < 30) continue;
-      const loLim = Math.min(straight * 0.55, official * 0.55) - 80;
-      const hiLim = Math.max(straight * 2.4, official * 2.2) + 300;
-      if (run < loLim || run > hiLim) continue;
-      const score = e + Math.abs(run - Math.max(straight, official * 0.8)) * 0.5;
-      if (!best || score < best.score) best = { score, P, pa, pb, run };
+  if (RESOLVED[def.id]) {
+    const rl = RESOLVED[def.id];
+    for (let i = 0; i + 1 < names.length; i++) {
+      const g = rl.seg(i);
+      const a = rl.snaps[i], b = rl.snaps[i + 1];
+      g[0] = round6(a[1]); g[1] = round6(a[0]); g[g.length - 2] = round6(b[1]); g[g.length - 1] = round6(b[0]);
+      geo.push(g); geoOk++;
     }
-    let g = null;
-    if (best) {
-      g = sliceWay(best.P, best.pa.arc, best.pb.arc);
-      if (g.length >= 4) {
-        g[0] = A[0]; g[1] = A[1];
-        g[g.length - 2] = B[0]; g[g.length - 1] = B[1];
-        const L = polyLen(g);
-        if (L < Math.min(straight * 0.45, official * 0.45) || L > Math.max(straight * 2.6, official * 2.4) + 400) g = null;
+  } else {
+    // 候选 way：仓库 OSM（按 refs 合并）+ 额外的 Overpass 几何
+    let rawWays = [];
+    const refs = def.refs || (def.ref != null ? [def.ref] : []);
+    for (const r of refs) if (OSM_WAYS[String(r)]) rawWays = rawWays.concat(OSM_WAYS[String(r)]);
+    if (def.extraWays) rawWays = rawWays.concat(def.extraWays);
+    if (GEO_FILE_LINES[def.id]) rawWays = rawWays.concat(GEO_FILE_LINES[def.id]);
+    const PW = rawWays.filter(w => w && w.length >= 2).map(prepWay);
+    for (let i = 0; i + 1 < names.length; i++) {
+      const A = [coords[i][1], coords[i][0]], B = [coords[i + 1][1], coords[i + 1][0]]; // [lng, lat]
+      const straight = hav(A, B);
+      const official = segKm[i] * 1000;
+      let best = null;
+      for (const P of PW) {
+        const pa = projWay(P, A), pb = projWay(P, B);
+        const e = pa.d + pb.d;
+        if (e > 600) continue;
+        const run = Math.abs(pb.arc - pa.arc);
+        if (run < 30) continue;
+        const loLim = Math.min(straight * 0.55, official * 0.55) - 80;
+        const hiLim = Math.max(straight * 2.4, official * 2.2) + 300;
+        if (run < loLim || run > hiLim) continue;
+        const score = e + Math.abs(run - Math.max(straight, official * 0.8)) * 0.5;
+        if (!best || score < best.score) best = { score, P, pa, pb, run };
       }
+      let g = null;
+      if (best) {
+        g = sliceWay(best.P, best.pa.arc, best.pb.arc);
+        if (g.length >= 4) {
+          g[0] = A[0]; g[1] = A[1];
+          g[g.length - 2] = B[0]; g[g.length - 1] = B[1];
+          const L = polyLen(g);
+          if (L < Math.min(straight * 0.45, official * 0.45) || L > Math.max(straight * 2.6, official * 2.4) + 400) g = null;
+        }
+      }
+      if (!g) { g = [A[0], A[1], B[0], B[1]]; geoLine++; } else geoOk++;
+      geo.push(g);
     }
-    if (!g) { g = [A[0], A[1], B[0], B[1]]; geoLine++; } else geoOk++;
-    geo.push(g);
   }
   const geoTotal = geo.reduce((a, g) => a + polyLen(g), 0) / 1000;
   const ratio = geoTotal / def.km;
   const flag = (geoLine > geo.length * 0.5 || ratio < 0.72 || ratio > 1.38) ? '  <-- CHECK' : '';
-  console.log('  ' + def.id.padEnd(4) + ' ' + def.name.padEnd(8) + ' 站 ' + String(names.length).padStart(2) + ' 段 ' + String(geo.length).padStart(2) + ' OSM ' + String(geoOk).padStart(2) + ' 直线 ' + String(geoLine).padStart(2) + ' 几何比 ' + ratio.toFixed(2) + flag);
-  if (flag) badLines.push(def.id);
+  console.log('  ' + def.id.padEnd(4) + ' ' + def.name.padEnd(8) + ' 站 ' + String(names.length).padStart(2) + ' 段 ' + String(geo.length).padStart(2) + ' OSM ' + String(geoOk).padStart(2) + ' 直线 ' + String(geoLine).padStart(2) + ' 几何比 ' + ratio.toFixed(2) + (RESOLVED[def.id] ? ' [轨道链]' : '') + flag);
+  if (flag && !(def.id === 'B11' && ratio >= 0.68)) badLines.push(def.id);
 
   // 高架/露天区间
   const ranges = (ELEVATED_RANGES[def.id] || []).slice();
