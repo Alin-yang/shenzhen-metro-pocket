@@ -43,20 +43,60 @@
   /* ---- 多城市：通关解锁、按城独立存档、城市图鉴 ---- */
   let unlockNoticePending = false;
   let _cityChipKey = '';
+  let _cityProgCache = {};
   function cityBadge(id) { return globalProgress.badges[id] || (globalProgress.badges[id] = { cleared: false }); }
-  // 解锁判定：完成当前城市全部铺轨主线任务（T1–T9 / C1–C9），且仍有未解锁的已上线城市
+  // 城市主线完成数：当前城市取运行态；其余城市优先徽章（已通关即满），再退回按城存档（带 1.5s 短缓存，避免主循环频繁解析存档）
+  function cityTasksDone(id) {
+    if (id === cityId && sim && sim.cityProgress) return sim.cityProgress().tasks;
+    const b = globalProgress.badges[id];
+    const c = MC.get(id);
+    const total = c && c.data && c.data.TASKS ? c.data.TASKS.length : 0;
+    if (b && b.cleared) return total;
+    const now = Date.now();
+    const hit = _cityProgCache[id];
+    if (hit && now - hit.at < 1500) return hit.n;
+    let n = 0;
+    try {
+      const raw = window.localStorage.getItem(MC.cityKeys(id).main);
+      if (raw) {
+        const o = JSON.parse(raw);
+        if (o && o.state && o.state.tasks && Array.isArray(o.state.tasks.done)) n = o.state.tasks.done.length;
+      }
+    } catch (e) { n = 0; }
+    _cityProgCache[id] = { n: n, at: now };
+    return n;
+  }
+  function cityDoneOf(id) {
+    const c = MC.get(id);
+    if (!c || !c.ready || !c.data) return false;
+    return cityTasksDone(id) >= c.data.TASKS.length;
+  }
+  // 解锁链末端：最后解锁的已上线城市。下一城的解锁取决于「最新解锁城市」是否完成全部铺轨主线任务，
+  // 而不是当前所在城市——切回已通关的旧城不会绕过最新城市继续解锁。
+  function frontierCity() {
+    const readyMap = {}; MC.CITIES.forEach(c => { if (c.ready) readyMap[c.id] = c; });
+    const chain = (globalProgress.unlocked || []).filter(id => readyMap[id]);
+    if (!chain.length) return null;
+    const id = chain[chain.length - 1];
+    return { id: id, name: readyMap[id].name, def: readyMap[id] };
+  }
+  // 解锁判定：完成最新解锁城市的全部铺轨主线任务（T1–T9 / C1–C9），且仍有未解锁的已上线城市
   function cityUnlockInfo() {
     const prog = sim.cityProgress ? sim.cityProgress() : { done: false, tasks: 0, totalTasks: D.TASKS.length, stations: 0, totalStations: D.STATIONS_LIST.length, built: false };
     const ready = MC.CITIES.filter(c => c.ready);
     const cands = ready.filter(c => globalProgress.unlocked.indexOf(c.id) < 0);
-    return { prog: prog, cands: cands, ready: ready, canUnlock: !!prog.done && cands.length > 0, allUnlocked: !!prog.done && cands.length === 0 };
+    const fr = frontierCity();
+    const frTotal = fr && fr.def.data && fr.def.data.TASKS ? fr.def.data.TASKS.length : D.TASKS.length;
+    const frTasks = fr ? Math.min(cityTasksDone(fr.id), frTotal) : prog.tasks;
+    const frontierDone = fr ? cityDoneOf(fr.id) : true;
+    return { prog: prog, cands: cands, ready: ready, frontier: fr, frontierDone: frontierDone, frontierTasks: frTasks, frontierTotal: frTotal, canUnlock: frontierDone && cands.length > 0, allUnlocked: frontierDone && cands.length === 0 };
   }
   function checkCityUnlock() {
     const info = cityUnlockInfo();
     if (!info.prog.done) return;
     const b = cityBadge(cityId);
     if (!b.cleared) {
-      // 兼容老存档：已通关但徽章未记录时自动补点亮，并补弹一次选城窗口（仅首次）
+      // 兼容老存档：已通关但徽章未记录时自动补点亮；仅当本城为解锁链末端（最新解锁城市已通关）才补弹选城窗口
       b.cleared = true; b.clearedDay = sim.day; b.boarded = Math.round(sim.cumulative + sim.today.boarded);
       globalProgress.totalBoarded = Math.round((globalProgress.totalBoarded || 0) + b.boarded);
       MC.saveGlobal(globalProgress);
@@ -69,8 +109,9 @@
   function syncCityChip() {
     const chip = $('cityChip'); if (!chip) return;
     const info = cityUnlockInfo();
+    const fr = info.frontier;
     const mode = info.canUnlock ? 'unlock' : info.allUnlocked ? 'done' : 'normal';
-    const key = [cityId, mode, info.prog.tasks, info.prog.totalTasks, globalProgress.unlocked.length].join('|');
+    const key = [cityId, mode, info.prog.tasks, info.prog.totalTasks, globalProgress.unlocked.length, fr ? fr.id : '', info.frontierDone ? 1 : 0].join('|');
     if (key === _cityChipKey) return;
     _cityChipKey = key;
     chip.className = 'city-chip' + (mode === 'unlock' ? ' can-unlock pulse' : mode === 'done' ? ' all-done' : '');
@@ -79,7 +120,8 @@
     } else if (mode === 'done') {
       chip.innerHTML = '<span class="cc-ic">🏙</span><span class="cc-txt"><b>' + esc(D.CITY.name) + ' · 已全解锁</b><small>城市图鉴 · 可自由切换</small></span>';
     } else {
-      chip.innerHTML = '<span class="cc-ic">🏙</span><span class="cc-txt"><b>' + esc(D.CITY.name) + ' · 主线 ' + info.prog.tasks + '/' + info.prog.totalTasks + '</b><small>城市图鉴 · 通关解锁新城市</small></span>';
+      const sub = !info.cands.length ? '城市图鉴 · 可自由切换' : (fr && fr.id !== cityId ? ('通关 ' + fr.name + ' 解锁下一城') : '城市图鉴 · 通关解锁新城市');
+      chip.innerHTML = '<span class="cc-ic">🏙</span><span class="cc-txt"><b>' + esc(D.CITY.name) + ' · 主线 ' + info.prog.tasks + '/' + info.prog.totalTasks + '</b><small>' + sub + '</small></span>';
     }
     chip.hidden = false;
   }
@@ -112,18 +154,23 @@
     resetCityUiState();
     renderCityBrand();
     _cityChipKey = '';
+    _cityProgCache = {};
+    unlockNoticePending = false;
     _recoveryDone = false; _recoveryRunning = false;
     recoverFromIDB();
     updateHud(true); fitView(true, true); closeSheet(); syncWeatherChip();
     toast('已切换至 ' + D.CITY.name + ' · ' + (sim.day > 1 ? ('第 ' + sim.day + ' 天') : '新档'), 2400);
   }
   function showUnlockCity() {
-    const prog = sim.cityProgress ? sim.cityProgress() : { done: false, tasks: 0, totalTasks: D.TASKS.length };
-    const ready = MC.CITIES.filter(c => c.ready);
-    const lockedReady = ready.filter(c => globalProgress.unlocked.indexOf(c.id) < 0);
+    const info = cityUnlockInfo();
+    const fr = info.frontier;
+    const frName = fr ? fr.name : D.CITY.name;
+    const nTotal = info.frontierTotal, nDone = info.frontierTasks, isDone = info.frontierDone;
+    const lockedReady = info.cands;
+    const ready = info.ready;
     const soon = MC.CITIES.filter(c => !c.ready);
-    let h = '<div class="sheet-sub">' + (prog.done ? '🎉 恭喜完成 ' + esc(D.CITY.name) + ' 全部铺轨任务 · 选择下一座城市' : esc(D.CITY.name) + ' 主线进度 ' + prog.tasks + '/' + prog.totalTasks + ' · 完成全部铺轨任务即可解锁下一城') + '</div>';
-    h += '<div class="card"><div class="card-name">解锁条件与规则</div><div class="meta">完成当前城市全部 ' + D.TASKS.length + ' 条铺轨主线任务（当前 ' + prog.tasks + '/' + prog.totalTasks + (prog.done ? ' · 已达成' : '') + '），即可从候选池中任选一座已上线城市解锁；已解锁城市可随时回切，进度与存档各自独立。</div></div>';
+    let h = '<div class="sheet-sub">' + (isDone ? '🎉 恭喜完成 ' + esc(frName) + ' 全部铺轨任务 · 选择下一座城市' : esc(frName) + ' 主线进度 ' + nDone + '/' + nTotal + ' · 完成全部铺轨任务即可解锁下一城') + '</div>';
+    h += '<div class="card"><div class="card-name">解锁条件与规则</div><div class="meta">完成最新解锁城市（' + esc(frName) + '）全部 ' + nTotal + ' 条铺轨主线任务（当前 ' + nDone + '/' + nTotal + (isDone ? ' · 已达成' : '') + '），即可从候选池中任选一座已上线城市解锁；已解锁城市可随时回切，但下一城的解锁取决于最新解锁城市的通关进度。</div></div>';
     if (!lockedReady.length) h += '<div class="card"><div class="meta">全部已上线城市均已解锁，可在城市图鉴中自由切换。</div></div>';
     else {
       h += '<div class="sec">选择要解锁的城市 · 已上线 ' + ready.length + ' 座</div><div class="chips">';
@@ -137,21 +184,38 @@
   }
   function renderCities() {
     const info = cityUnlockInfo();
-    const curProg = info.prog, ready = info.ready;
+    const fr = info.frontier;
+    const frName = fr ? fr.name : D.CITY.name;
+    const frTotal = info.frontierTotal, frDone = info.frontierDone, frN = info.frontierTasks;
     let h = '<div class="sheet-sub">城市图鉴 · 已解锁 ' + globalProgress.unlocked.length + ' / ' + MC.CITIES.length + ' 座 · 各城进度与存档独立</div>';
     h += '<div class="card"><div class="card-row"><div class="card-name">累计运送乘客</div><span class="pill blue">' + fm(globalProgress.totalBoarded || 0) + ' 人次</span></div>';
-    h += '<div class="meta">解锁条件：完成当前城市全部 ' + D.TASKS.length + ' 条铺轨主线任务 · 当前 ' + esc(D.CITY.name) + ' 主线进度 ' + curProg.tasks + '/' + curProg.totalTasks + (curProg.done ? ' · 已通关' : '') + '。</div></div>';
+    h += '<div class="meta">解锁条件：完成最新解锁城市（' + esc(frName) + '）全部 ' + frTotal + ' 条铺轨主线任务 · ' + esc(frName) + ' 主线进度 ' + frN + '/' + frTotal + (frDone ? ' · 已通关' : '') + '。切换查看其它已解锁城市不影响解锁进度。</div></div>';
     if (info.canUnlock) h += '<button class="btn block big" data-act="open-unlock" style="margin-bottom:8px">解锁下一座城市 · 由你选择</button>';
-    else if (!curProg.done) h += '<div class="card"><div class="meta">继续完成 ' + esc(D.CITY.name) + ' 主线铺轨任务（还剩 ' + (curProg.totalTasks - curProg.tasks) + ' 条），完成后回到这里或点击主界面左上角城市浮标即可解锁下一城。</div></div>';
+    else if (!frDone) {
+      const left = Math.max(0, frTotal - frN);
+      h += '<div class="card"><div class="meta">' + (fr && fr.id !== cityId
+        ? '下一城解锁需先完成最新解锁城市 ' + esc(frName) + ' 的主线铺轨任务（还剩 ' + left + ' 条）。请在下方切换到 ' + esc(frName) + ' 继续铺轨，切回已通关城市不会解锁新城市。'
+        : '继续完成 ' + esc(frName) + ' 主线铺轨任务（还剩 ' + left + ' 条），完成后回到这里或点击主界面左上角城市浮标即可解锁下一城。') + '</div></div>';
+    }
     for (const c of MC.CITIES) {
       const unlocked = globalProgress.unlocked.indexOf(c.id) >= 0;
       const b = globalProgress.badges[c.id] || {};
       const cur = c.id === cityId;
-      const canUnlockThis = !unlocked && c.ready && curProg.done;
+      const canUnlockThis = !unlocked && c.ready && frDone;
+      const isFrontier = !!fr && fr.id === c.id;
+      const nTask = c.data && c.data.TASKS ? c.data.TASKS.length : frTotal;
       h += '<div class="card"><div class="card-row"><div class="card-name">' + esc(c.name) + (cur ? ' <span class="pill on">当前</span>' : unlocked ? ' <span class="pill blue">已解锁</span>' : ' <span class="pill off">' + (c.ready ? (canUnlockThis ? '可解锁' : '待解锁') : '筹备中') + '</span>') + '</div>';
       if (unlocked && c.ready && !cur) h += '<button class="btn soft small" data-act="switch-city" data-id="' + c.id + '">切换</button>';
       else if (canUnlockThis) h += '<button class="btn small" data-act="unlock-city" data-id="' + c.id + '">解锁并进入</button>';
-      h += '</div><div class="meta">' + esc(c.logoName || (c.name + '地铁')) + (b.cleared ? ' · 徽章已点亮（第 ' + b.clearedDay + ' 天通关，累计 ' + fm(b.boarded || 0) + ' 人次）' : unlocked ? ' · 待完成全部 ' + D.TASKS.length + ' 条主线铺轨任务' : c.ready ? (canUnlockThis ? ' · 当前城市已通关，可立即解锁' : ' · 需先完成当前城市全部 ' + D.TASKS.length + ' 条主线铺轨任务') : ' · 数据制作中，后续开放') + '</div></div>';
+      let meta;
+      if (!c.ready) meta = ' · 数据制作中，后续开放';
+      else if (b.cleared) meta = ' · 徽章已点亮（第 ' + b.clearedDay + ' 天通关，累计 ' + fm(b.boarded || 0) + ' 人次）';
+      else if (unlocked) {
+        const n = Math.min(cityTasksDone(c.id), nTask);
+        meta = isFrontier ? ' · 最新解锁 · 主线 ' + n + '/' + nTask + '（通关后解锁下一城）' : ' · 主线 ' + n + '/' + nTask + '（可随时回切）';
+      } else if (canUnlockThis) meta = ' · 最新解锁城市已通关，可立即解锁';
+      else meta = ' · 需先完成最新解锁城市 ' + esc(frName) + ' 全部 ' + frTotal + ' 条主线铺轨任务';
+      h += '</div><div class="meta">' + esc(c.logoName || (c.name + '地铁')) + meta + '</div></div>';
     }
     h += '<button class="btn block ghost" data-act="close-sheet" style="margin-top:6px">返回</button>';
     return h;
@@ -2145,7 +2209,8 @@
   function sheetLiveSig() {
     if (ui.sheet === 'cities') {
       const p = sim.cityProgress ? sim.cityProgress() : { tasks: 0, totalTasks: 0 };
-      return 'cities|' + cityId + '|' + p.tasks + '|' + p.totalTasks + '|' + globalProgress.unlocked.length + '|' + Object.keys(globalProgress.badges).length;
+      const ci = cityUnlockInfo();
+      return 'cities|' + cityId + '|' + p.tasks + '|' + p.totalTasks + '|' + globalProgress.unlocked.length + '|' + Object.keys(globalProgress.badges).length + '|' + (ci.frontier ? ci.frontier.id : '') + '|' + ci.frontierTasks + '|' + (ci.frontierDone ? 1 : 0);
     }
     if (ui.sheet === 'tasks') {
       let sig = 'tasks|' + sim.day + '|' + (sim.tasks.current || '') + '|' + sim.tasks.done.length + '|';
@@ -3230,7 +3295,7 @@
         const uc = MC.get(id);
         if (uc && uc.ready && globalProgress.unlocked.indexOf(id) < 0) {
           const ci = cityUnlockInfo();
-          if (!ci.prog.done) { toast('需先完成当前城市全部 ' + D.TASKS.length + ' 条铺轨主线任务'); break; }
+          if (!ci.canUnlock) { toast('需先完成最新解锁城市 ' + (ci.frontier ? ci.frontier.name : D.CITY.name) + ' 全部 ' + ci.frontierTotal + ' 条铺轨主线任务'); break; }
           unlockNoticePending = false;
           globalProgress.unlocked.push(id); MC.saveGlobal(globalProgress);
           $('modal').hidden = true;
@@ -3592,7 +3657,11 @@
     const totalSt = D.STATIONS_LIST.length;
     const cprog = sim.cityProgress ? sim.cityProgress() : null;
     let ttask = curTask ? (curTask.id + ' ' + curTask.name + ' · ' + curTask.desc) : (sim._builtList.length >= totalSt ? sim.dateParts(sim.day).y + ' 全网 ' + totalSt + ' 站已全部建成通车 · 自由运营并逐年延续' : '年度目标 · 已通车 ' + sim._builtList.length + '/' + totalSt + ' 站 · 建成全部 ' + D.LINES.length + ' 条线');
-    if (!curTask && cprog && cprog.done && cityUnlockInfo().canUnlock) ttask = '主线 ' + cprog.tasks + '/' + cprog.totalTasks + ' 已通关 · 点左上角解锁下一城';
+    if (!curTask && cprog && cprog.done) {
+      const ci = cityUnlockInfo();
+      if (ci.canUnlock) ttask = '主线 ' + cprog.tasks + '/' + cprog.totalTasks + ' 已通关 · 点左上角解锁下一城';
+      else if (ci.frontier && ci.frontier.id !== cityId) ttask = '主线 ' + cprog.tasks + '/' + cprog.totalTasks + ' 已通关 · 通关 ' + ci.frontier.name + ' 后解锁下一城';
+    }
     $('tickerTask').textContent = ttask;
     $('bTasks').textContent = curTask ? (D.TASKS.indexOf(curTask) + 1) : '✓';
     $('bBuild').textContent = sim.buildableSegs().length;
@@ -3722,7 +3791,7 @@
     const el = e.target.closest('[data-act="close-report"]'); if (el) { unlockNoticePending = false; $('modal').hidden = true; }
     const ws = e.target.closest('[data-act="weather-to-settings"]'); if (ws) { $('modal').hidden = true; openSheet('settings'); }
     const tc = e.target.closest('[data-act="unlock-to-cities"]'); if (tc) { unlockNoticePending = false; $('modal').hidden = true; openSheet('cities'); }
-    const uc = e.target.closest('[data-act="unlock-city"]'); if (uc && !uc.disabled) { const cid = uc.dataset.id; const c = MC.get(cid); if (c && c.ready && globalProgress.unlocked.indexOf(cid) < 0) { unlockNoticePending = false; globalProgress.unlocked.push(cid); MC.saveGlobal(globalProgress); $('modal').hidden = true; switchCity(cid); } }
+    const uc = e.target.closest('[data-act="unlock-city"]'); if (uc && !uc.disabled) { const cid = uc.dataset.id; const c = MC.get(cid); if (c && c.ready && globalProgress.unlocked.indexOf(cid) < 0 && cityUnlockInfo().canUnlock) { unlockNoticePending = false; globalProgress.unlocked.push(cid); MC.saveGlobal(globalProgress); $('modal').hidden = true; switchCity(cid); } }
   });
   $('modal').addEventListener('click', e => { if (e.target === $('modal')) { unlockNoticePending = false; $('modal').hidden = true; } });
   $('boardCard').addEventListener('click', e => { if (e.target.closest('[data-act="close-board"]')) $('boardModal').hidden = true; });
