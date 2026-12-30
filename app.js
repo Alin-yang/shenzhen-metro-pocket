@@ -220,7 +220,7 @@
     h += '<button class="btn block ghost" data-act="close-sheet" style="margin-top:6px">返回</button>';
     return h;
   }
-  window.__metro = { get sim() { return sim; }, get view() { return view; }, get ui() { return ui; }, get audio() { return AudioBox; }, get weatherFx() { return WeatherFX; }, get weatherAudio() { return WeatherAudio; }, get mailDigest() { return mailDigest; }, get cityId() { return cityId; }, get cityDef() { return cityDef; }, get keys() { return keys; }, get globalProgress() { return globalProgress; }, renderCityBrand, switchCity, checkCityUnlock, showUnlockCity, renderCities, openCityEntry, cityUnlockInfo, syncCityChip, cloudCodeKey };
+  window.__metro = { get sim() { return sim; }, get view() { return view; }, get ui() { return ui; }, get audio() { return AudioBox; }, get weatherFx() { return WeatherFX; }, get weatherAudio() { return WeatherAudio; }, get mailDigest() { return mailDigest; }, get cityId() { return cityId; }, get cityDef() { return cityDef; }, get keys() { return keys; }, get globalProgress() { return globalProgress; }, renderCityBrand, switchCity, checkCityUnlock, showUnlockCity, renderCities, openCityEntry, cityUnlockInfo, syncCityChip, cloudCodeKey, updateHud };
 
   let AUTO = keys.main, BACKUP = keys.backup, SNAPS = keys.snaps;
   function idbKeys() { return { autosave: keys.idb + 'autosave', snapshot_best: keys.idb + 'snapshot_best', snaps: [1, 2, 3].map(i => keys.idb + 'snap' + i) }; }
@@ -645,7 +645,11 @@
   function fm(v) {
     v = Math.round(v); const a = Math.abs(v);
     if (a >= 1e8) return (v / 1e8).toFixed(a >= 1e9 ? 2 : 1).replace(/\.0+$/, '') + ' 亿';
-    if (a >= 1e4) return Math.round(v / 1e4).toLocaleString('en-US') + ' 万';
+    if (a >= 1e4) {
+      const w = Math.round(v / 1e4);
+      if (Math.abs(w) >= 10000) return (v / 1e8).toFixed(2).replace(/\.?0+$/, '') + ' 亿';
+      return w.toLocaleString('en-US') + ' 万';
+    }
     return v.toLocaleString('en-US');
   }
   function money(v) { return '¥' + fm(v); }
@@ -3641,7 +3645,8 @@
   function updateHud(force) {
     const now = performance.now(); if (!force && now - lastHud < 120) return; lastHud = now;
     const m = sim.metrics();
-    $('hudCash').textContent = money(m.cash);
+    const cashEl = $('hudCash'); const cashTxt = money(m.cash).replace(/ /g, '');
+    cashEl.textContent = cashTxt; cashEl.classList.toggle('tight', cashTxt.length >= 9);
     $('hudSat').textContent = Math.round(m.sat) + '%';
     const satEl = $('hudSat'); satEl.className = 'sat ' + (m.sat >= 85 ? 'good' : m.sat >= 60 ? '' : 'bad');
     $('hudDate').textContent = sim.dateString(m.day);
