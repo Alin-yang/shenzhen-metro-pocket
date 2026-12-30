@@ -220,7 +220,7 @@
     h += '<button class="btn block ghost" data-act="close-sheet" style="margin-top:6px">返回</button>';
     return h;
   }
-  window.__metro = { get sim() { return sim; }, get view() { return view; }, get ui() { return ui; }, get audio() { return AudioBox; }, get weatherFx() { return WeatherFX; }, get weatherAudio() { return WeatherAudio; }, get mailDigest() { return mailDigest; }, get cityId() { return cityId; }, get cityDef() { return cityDef; }, get keys() { return keys; }, get globalProgress() { return globalProgress; }, renderCityBrand, switchCity, checkCityUnlock, showUnlockCity, renderCities, openCityEntry, cityUnlockInfo, syncCityChip, cloudCodeKey, updateHud };
+  window.__metro = { get sim() { return sim; }, get view() { return view; }, get D() { return D; }, get elev() { return D.ELEVATED_SEGS || []; }, get ui() { return ui; }, get audio() { return AudioBox; }, get weatherFx() { return WeatherFX; }, get weatherAudio() { return WeatherAudio; }, get mailDigest() { return mailDigest; }, get cityId() { return cityId; }, get cityDef() { return cityDef; }, get keys() { return keys; }, get globalProgress() { return globalProgress; }, renderCityBrand, switchCity, checkCityUnlock, showUnlockCity, renderCities, openCityEntry, cityUnlockInfo, syncCityChip, cloudCodeKey, updateHud };
 
   let AUTO = keys.main, BACKUP = keys.backup, SNAPS = keys.snaps;
   function idbKeys() { return { autosave: keys.idb + 'autosave', snapshot_best: keys.idb + 'snapshot_best', snaps: [1, 2, 3].map(i => keys.idb + 'snap' + i) }; }
@@ -1542,6 +1542,7 @@
           if (bx < -40 || bx > W + 40 || by < -40 || by > H + 40) continue;
           ctx.save(); ctx.translate(bx, by); ctx.rotate(hang);
           drawTrainBody(capLen, capH, bodyCol);
+          t._sx = bx; t._sy = by; t._r = capLen * 0.55; t._rid = rid;
           ctx.restore();
           continue;
         }
@@ -1571,6 +1572,7 @@
         let ang = Math.atan2(cp.ty, cp.tx); if (t.dir < 0) ang += Math.PI;
         ctx.save(); ctx.translate(sC.x, sC.y); ctx.rotate(ang);
         drawTrainBody(capLen, capH, bodyCol);
+        t._sx = sC.x; t._sy = sC.y; t._r = capLen * 0.55; t._rid = rid;
         ctx.restore();
       }
     }
@@ -2070,6 +2072,22 @@
   canvas.addEventListener('pointercancel', endPointer);
   canvas.addEventListener('wheel', e => { e.preventDefault(); const r = canvas.getBoundingClientRect(); zoomAt(e.clientX - r.left, e.clientY - r.top, e.deltaY < 0 ? 1.14 : 0.88); }, { passive: false });
 
+  function hitTrain(px, py) {
+    let best = null, bd = 1e9;
+    for (const rid in VIS) {
+      const b = VIS[rid]; if (!b || !b.tr) continue;
+      for (const t of b.tr) {
+        if (t._sx == null) continue;
+        const d = Math.hypot(t._sx - px, t._sy - py);
+        if (d < Math.max(18, (t._r || 0) * 1.15) && d < bd) { bd = d; best = t; }
+      }
+    }
+    if (!best || !best._rid) return null;
+    const r = sim.route(best._rid); if (!r) return null;
+    let lr = 0, cnt = 0;
+    for (const tid of r.trains) { const tt = sim.trainById[tid]; if (tt) { lr += (tt.load || 0) / Math.max(1, tt.capacity || 1); cnt++; } }
+    return { routeId: r.id, lineId: r.lineId, dir: best.dir, p: best.p, modelId: r.modelId, loadPct: cnt ? lr / cnt : null };
+  }
   function hitStation(px, py) {
     let best = null, bd = 20;
     for (const s of D.STATIONS_LIST) {
@@ -2113,6 +2131,8 @@
         autoOpenRoute(hit.routeId, hit.station, hit.kind, hit.fromIdx, hit.toIdx, hit.lineId); return;
       }
     }
+    const hitT = hitTrain(x, y);
+    if (hitT && window.MetroDrive) { window.MetroDrive.openTrainCard(hitT); return; }
     const name = hitStation(x, y);
     if (!name) { if (ui.sheet && ui.sheet !== 'dispatch' && ui.sheet !== 'models') closeSheet(); return; }
     if (!sim.stations[name].built) { toast(name + ' 尚未通车，先在「建设」铺轨'); return; }
@@ -3021,6 +3041,7 @@
     h += '<div class="card"><button class="set-row" data-act="toggle-weather-fx"><div class="set-main"><b>天气画面效果 · ' + (s.weatherFx !== false ? '已开启' : '已关闭') + '</b><small>雨线、闪电、大风流线、雾层与高温叠色 · 独立粒子层，不影响线路可读性</small></div><span class="switch ' + (s.weatherFx !== false ? 'on' : '') + '"></span></button></div>';
     h += '<div class="card"><button class="set-row" data-act="toggle-weather-sfx"><div class="set-main"><b>天气环境音 · ' + (s.weatherSfx !== false ? '已开启' : '已关闭') + '</b><small>雨声、风声与雷声实时合成 · 独立于背景音乐与运营音效</small></div><span class="switch ' + (s.weatherSfx !== false ? 'on' : '') + '"></span></button></div>';
     h += '<div class="sheet-sub">数据与存档</div>';
+    h += '<div class="card"><button class="set-row" data-act="sign-preview"><div class="set-main"><b>站名牌样式预览 · 六城</b><small>深圳 / 成都 / 广州 / 北京 / 上海 / 中国香港 站台灯牌与屏蔽门条带样式</small></div><span class="arrow">›</span></button></div>';
     h += '<div class="card"><button class="set-row" data-act="open-save"><div class="set-main"><b>存档与备份</b><small>恢复 · 导出 · 导入</small></div><span class="arrow">›</span></button></div>';
     h += '<div class="card"><button class="set-row" data-act="restart"><div class="set-main"><b>重新开始</b><small>清空并重新开始</small></div><span class="arrow">›</span></button></div>';
     h += '<div class="sheet-sub">关于</div><div class="card"><div class="about-card"><div class="about-logo">' + cityLogoMark() + '</div><div><b>口袋地铁 · ' + esc(D.CITY.name || '深圳') + '</b><small>灵感来源：《口袋高铁》（人工智能Ding）· ' + esc(D.CITY.name || '深圳') + '地铁真实线网 ' + D.LINES.length + ' 条线 ' + D.STATIONS_LIST.length + ' 站 · 2026-01-01 起模拟自然年，跨年自动延续至 2027 及以后<br>线路线形 © OpenStreetMap contributors (ODbL) · 底图瓦片 © 高德地图<br>' + esc(D.CITY.name || '深圳') + '真实里程分段票价（普通车厢）· 客流按常住人口 ' + ((P.population || 18248500) / 10000).toFixed(2) + ' 万、官方日均客运量约 ' + fm(P.officialDailyRidership || 10000000) + ' 万人次标定<br>非官方同人作品 · 城市标识仅用于线路识别<br>构建 ' + sim.build + ' · 存档 v1</small></div></div></div>';
@@ -3717,7 +3738,9 @@
   }
   function loop(now) {
     const dt = Math.min(0.1, (now - (loop.last || now)) / 1000); loop.last = now;
-    const pausedByUI = uiPauses();
+    const driving = !!(window.MetroDrive && window.MetroDrive.active);
+    const pausedByUI = uiPauses() || driving;
+    if (driving) { requestAnimationFrame(loop); return; }
     if (!pausedByUI) sim.update(dt);
     syncVis(pausedByUI ? 0 : dt);
     view.shiftY += (view.shiftTarget - view.shiftY) * Math.min(1, dt * 9);

@@ -153,7 +153,7 @@
   class MetroSim {
     constructor(opts) {
       opts = opts || {};
-      this.build = '2026-12-30h';
+      this.build = '2026-12-30i';
       this.cityId = (D.CITY && D.CITY.id) || 'sz';
       this.cityName = (D.CITY && D.CITY.name) || '深圳';
       this.speed = 1; this.paused = false; this._saveBroken = false; this._allowDowngrade = false;
