@@ -48,7 +48,7 @@ module.exports = {
   city: {
     id: 'hk', name: '中国香港', accent: '#8C1D40', logoName: '港铁', logoEn: 'MTR',
     startStation: '荃湾', origin: [114.17, 22.31], weatherLat: 22.3193, weatherLon: 114.1694,
-    logo: '<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><circle cx="32" cy="32" r="30" fill="#8C1D40"/><g fill="none" stroke="#fff" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"><path d="M32 15v34"/><path d="M32 22c-6-5-15-3-19 3"/><path d="M32 22c6-5 15-3 19 3"/><path d="M32 40c-6 5-15 3-19-3"/><path d="M32 40c6 5 15 3 19-3"/></g><circle cx="32" cy="32" r="3.6" fill="#8C1D40"/></svg>',
+    logoFile: 'logos/hk.png',
     music: {
       0: { desc: '清脆木琴与轻快鼓点，像清晨首班车驶出荃湾。' },
       2: { name: '维港夜色', desc: '低沉圆号与钢琴，两岸灯火映在维多利亚港的波纹上。' },

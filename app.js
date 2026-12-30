@@ -24,11 +24,11 @@
     const name = c.logoName || ((c.name || '城市') + '地铁');
     const brand = document.querySelector('.brand');
     if (brand) {
-      brand.innerHTML = '<div class="brand-logo">' + cityLogoMark() + '</div>';
+      brand.innerHTML = '<div class="brand-logo' + (c.logoWide ? ' wide' : '') + '">' + cityLogoMark() + '</div><div class="brand-name">' + esc(name) + '</div>';
       brand.title = name + ' · 口袋地铁';
     }
     const ab = document.querySelector('.about-logo');
-    if (ab) ab.innerHTML = cityLogoMark();
+    if (ab) { ab.innerHTML = cityLogoMark(); ab.classList.toggle('wide', !!c.logoWide); }
     document.documentElement.style.setProperty('--city-accent', c.accent || '#1f9944');
     document.title = '口袋地铁 · ' + (c.name || '深圳');
     // 城市专属 PWA 图标与清单：后续新增城市只需提供 icon-<id>-180/192/512.png 与 manifest-<id>.webmanifest

@@ -408,6 +408,10 @@ function fare(km) {
   return 9 + Math.ceil((km - 50) / 20);
 }
 
+// 真实官方标志（tools/cities/logos/cd.png，来源：维基共享资源 Chengdu Rail Transit icon.svg），横版图形使用加宽品牌盒
+CITY.logo = '<img class="brand-img" alt="' + CITY.logoName + '" src="data:image/png;base64,' + fs.readFileSync(path.join(__dirname, 'cities/logos/cd.png')).toString('base64') + '">';
+CITY.logoWide = true;
+
 const data = { CITY, LINES: lines, STATIONS: stations, STATIONS_LIST, TRAINS, TASKS, PARAMS, ELEVATED_SEGS: elevated, fare, ACHV_TRIVIA };
 // 单独注入 fare 函数（JSON 不能序列化函数）
 const json = JSON.stringify(Object.assign({}, data, { fare: undefined }));

@@ -72,7 +72,7 @@ module.exports = {
   city: {
     id: 'bj', name: '北京', accent: '#007BAC', logoName: '北京地铁', logoEn: 'BEIJING SUBWAY',
     startStation: '苹果园', origin: [116.40, 39.90], weatherLat: 39.9042, weatherLon: 116.4074,
-    logo: '<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><circle cx="32" cy="32" r="30" fill="#007BAC"/><g fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M18 46V18h12a8 8 0 0 1 0 16H18"/><path d="M30 34h4a8 8 0 0 1 0 16H18"/><path d="M46 26v20"/></g><circle cx="47" cy="18" r="3.4" fill="#fff"/></svg>',
+    logoFile: 'logos/bj.png',
     music: {
       0: { desc: '清脆木琴与轻快鼓点，像清晨首班车驶过长安街。' },
       2: { name: '紫禁城暮色', desc: '古筝泛音与温暖合成垫，黄昏时分护城河上的金色倒影。' },

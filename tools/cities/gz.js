@@ -58,7 +58,7 @@ module.exports = {
   city: {
     id: 'gz', name: '广州', accent: '#E60012', logoName: '广州地铁', logoEn: 'GUANGZHOU METRO',
     startStation: '西塱', origin: [113.26, 23.13], weatherLat: 23.129, weatherLon: 113.264,
-    logo: '<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><circle cx="32" cy="32" r="30" fill="#E60012"/><g fill="none" stroke="#fff" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 19c2 13 8 20 16 24v9"/><path d="M48 19c-2 13-8 20-16 24"/><path d="M23 24c1.5 6 4.5 10 9 13"/><path d="M41 24c-1.5 6-4.5 10-9 13"/></g></svg>',
+    logoFile: 'logos/gz.png',
     music: {
       0: { desc: '轻快木琴与手鼓，像清晨首班车驶出西塱。' },
       2: { name: '珠江夜游', desc: '柔和合成垫与琶音，珠江两岸灯火与游船汽笛。' },

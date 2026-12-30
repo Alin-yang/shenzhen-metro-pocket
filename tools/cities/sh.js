@@ -59,7 +59,7 @@ module.exports = {
   city: {
     id: 'sh', name: '上海', accent: '#E4002B', logoName: '上海地铁', logoEn: 'SHANGHAI METRO',
     startStation: '莘庄', origin: [121.47, 31.23], weatherLat: 31.2304, weatherLon: 121.4737,
-    logo: '<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><circle cx="32" cy="32" r="30" fill="#E4002B"/><g fill="none" stroke="#fff" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"><path d="M42 22c-3-5-19-6-20 3-1 7 8 8 11 9 5 1 10 4 8 10-3 8-19 7-23 2"/></g><circle cx="32" cy="32" r="5.4" fill="#E4002B"/></svg>',
+    logoFile: 'logos/sh.png',
     music: {
       0: { desc: '清脆木琴与轻快鼓点，像清晨首班车驶出莘庄。' },
       2: { name: '外滩夜色', desc: '低沉圆号与钢琴，黄浦江两岸灯火与轮渡汽笛。' },

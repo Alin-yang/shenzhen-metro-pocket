@@ -253,7 +253,13 @@ const PARAMS = Object.assign({}, SZ.PARAMS, {
   officialRidershipNote: cfg.params.officialRidershipNote,
 }, cfg.params.extra || {});
 
-const CITY = cfg.city;
+const CITY = Object.assign({}, cfg.city);
+if (CITY.logoFile) {
+  // 真实官方标志（tools/cities/logos/<id>.png，透明底、长边 256）内联为 data URI，离线单文件版同样可用
+  const b64 = fs.readFileSync(path.join(__dirname, 'cities', CITY.logoFile)).toString('base64');
+  CITY.logo = '<img class="brand-img" alt="' + CITY.logoName + '" src="data:image/png;base64,' + b64 + '">';
+  delete CITY.logoFile;
+}
 const STATIONS_LIST = Object.keys(stations).sort().map(n => stations[n]);
 const ACHV_TRIVIA = cfg.trivia.slice();
 if (ACHV_TRIVIA.length < 28) throw new Error('trivia need 28 items, got ' + ACHV_TRIVIA.length);
